@@ -36,6 +36,7 @@ class FoxSkinData {
 
 	// Temporary Matrix3D for joint -> rest space conversion
 	var __tempMatrix:Matrix3D = new Matrix3D();
+	var __rootInverse:Matrix3D = new Matrix3D();
 
 	public var needsUpdate:Bool = true;
 
@@ -87,11 +88,15 @@ class FoxSkinData {
 			@:privateAccess __prevBoneData.bytes.blit(0, boneData.bytes, 0, boneData.bytes.length);
 			__prevBoneData.updateGPU();
 		}
+		// The model's transform already includes the root's, so it's taken out of the bones
+		__rootInverse.copyFrom(root.transform);
+		__rootInverse.invert();
 		for(i => bone in bones.keyValueIterator()) {
 			bone.update(dt); // Calculate transform
 			// Joint to Rest
 			__tempMatrix.copyRawDataFrom(bone.transform.rawData);
 			__tempMatrix.prepend(bone.rest); // joint * restInverse
+			__tempMatrix.append(__rootInverse);
 			boneData.setMatrix4(i*16, __tempMatrix); // Write transform
 		}
 		boneData.updateGPU();
