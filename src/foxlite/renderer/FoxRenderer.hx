@@ -148,7 +148,7 @@ class FoxRenderer {
 	/**
 		If greater than 0, forces the renderer to render lines
 
-		__Note:__ bgfx has no line width, they are always 1 pixel wide.
+		Note: bgfx has no line width, lines are always 1 pixel wide.
 	**/
 	public static var debugWireframe:Float = 0.0;
 	public static var __shader:FoxShader = null;

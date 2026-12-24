@@ -79,7 +79,7 @@ class FoxMaterial {
 	public var renderMode:Int = 0x0004; // Only for initialization, corresponds to FoxRenderer.TRIANGLES
 
 	/**
-		Used when `renderMode`  is `FoxRenderer.LINES`. __Note:__ bgfx has no line width, they are always 1 pixel wide.
+		Used when `renderMode`  is `FoxRenderer.LINES`. Note: bgfx has no line width, lines are always 1 pixel wide.
 	**/
 	public var lineWidth:Float = 1;
 
