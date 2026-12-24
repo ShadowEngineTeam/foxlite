@@ -32,9 +32,12 @@ import foxlite.texture.FoxMipFilter;
 import foxlite.texture.FoxWrapMode;
 import foxlite.polyfill.TypedArray;
 import foxlite.stencil.FoxStencilAction;
+import foxlite.stencil.FoxStencilCompareMode;
 
+import lime.graphics.bgfx.BGFXDynamicIndexBuffer;
 import lime.graphics.bgfx.BGFXDynamicVertexBuffer;
 import lime.graphics.bgfx.BGFXFrameBuffer;
+import lime.graphics.bgfx.BGFXProgram;
 import lime.graphics.bgfx.BGFXShader;
 import lime.graphics.bgfx.BGFXShaderType;
 import lime.graphics.bgfx.BGFXTexture;
@@ -42,6 +45,7 @@ import lime.graphics.bgfx.BGFXTextureFormat;
 import lime.graphics.bgfx.BGFXUniform;
 import lime.graphics.bgfx.BGFXUniformType;
 import lime.graphics.bgfx.BGFXViewMode;
+import lime.utils.Float32Array;
 import lime.utils.UInt8Array;
 import openfl.display3D.Context3D;
 import openfl.display3D.Program3D.BGFXUniformCache;
@@ -93,6 +97,8 @@ class FoxRenderer {
 	// State of the next draws
 	static var __state:Int64 = Int64.make(0, 0);
 	static var __culling:FoxTriangleFace = FoxTriangleFace.NONE;
+	static var __lineWidth:Float = 1;
+	static var __lineData:Float32Array = new Float32Array(4);
 	static var __stencilFront:Int = 0;
 	static var __stencilBack:Int = 0;
 	static var __scissor:Rectangle = null;
@@ -146,9 +152,7 @@ class FoxRenderer {
 	public static var forceSyncLoading:Bool = false;
 
 	/**
-		If greater than 0, forces the renderer to render lines
-
-		Note: bgfx has no line width, lines are always 1 pixel wide.
+		If greater than 0, forces the renderer to render lines of this width
 	**/
 	public static var debugWireframe:Float = 0.0;
 	public static var __shader:FoxShader = null;
@@ -603,48 +607,52 @@ class FoxRenderer {
 	static function useMaterialState(material:FoxMaterial, shader:FoxShader) {
 		var bgfx = context.bgfx;
 
-		// Triangles are upside down in the APIs where the first row of a framebuffer is the top one, check FoxShaderTranslator
-		var isFlipped = !bgfx.getCaps().originBottomLeft;
-		__state |= switch(__culling) {
-			case FoxTriangleFace.BACK: isFlipped ? bgfx.STATE_CULL_CCW : bgfx.STATE_CULL_CW;
-			case FoxTriangleFace.FRONT: isFlipped ? bgfx.STATE_CULL_CW : bgfx.STATE_CULL_CCW;
-			default: Int64.make(0, 0);
-		}
-
+		// The front is counterclockwise like in OpenGL. Triangles are upside down in the APIs where
+		// the first row of a framebuffer is the top one, check FoxShaderTranslator
+		if(bgfx.getCaps().originBottomLeft) __state |= bgfx.STATE_FRONT_CCW;
 		renderMode = debugWireframe > 0.0 ? LINES : material.renderMode;
-		__state |= switch(renderMode) {
-			case LINES: bgfx.STATE_PT_LINES;
-			case LINE_STRIP: bgfx.STATE_PT_LINESTRIP;
+		var isLine = renderMode == LINES || renderMode == LINE_STRIP;
+		if(!isLine) __state |= switch(__culling) {
+			case FoxTriangleFace.BACK: bgfx.STATE_CULL_CCW; // bgfx culls the back with it, whatever the front is
+			case FoxTriangleFace.FRONT: bgfx.STATE_CULL_CW;
 			default: Int64.make(0, 0);
 		}
 
-		setStencil(material.stencil, isFlipped);
+		__lineWidth = !isLine ? 1 : (debugWireframe > 0.0 ? debugWireframe : material.lineWidth);
+		if(isLine && __lineWidth <= 1) __state |= renderMode == LINES ? bgfx.STATE_PT_LINES : bgfx.STATE_PT_LINESTRIP;
+
+		setStencil(material.stencil, isLine);
 
 		// Uniforms
 		material.pushShaderUniforms(shader);
 		FoxRenderer.stateSwitches += 1;
 	}
 
-	static function setStencil(stencil:FoxStencilAction, isFlipped:Bool) {
+	static function setStencil(stencil:FoxStencilAction, isLine:Bool) {
 		var bgfx = context.bgfx;
 		__stencilFront = __stencilBack = bgfx.STENCIL_NONE;
 		if(stencil == null) return;
 
-		// shortcut: bgfx has no write mask, only an empty one is supported by not changing the values. Needs a bgfx change for others.
-		var canWrite = stencil.writeMask != 0;
 		var backend = getBackend();
-		var value = backend.__getStencilCompareMode(cast stencil.compareMode)
-			| bgfx.stencilFuncRef(stencil.value)
-			| bgfx.stencilFuncRmask(stencil.readMask)
-			| backend.__getBGFXStencilOpFailS(canWrite ? cast stencil.actionOnFail : KEEP)
-			| backend.__getBGFXStencilOpFailZ(canWrite ? cast stencil.actionOnDepthFail : KEEP)
-			| backend.__getBGFXStencilOpPassZ(canWrite ? cast stencil.actionOnBothPass : KEEP);
+		var face = stencil.triangleFace;
+		var isSingle = face == FoxTriangleFace.FRONT || face == FoxTriangleFace.BACK;
+		var isAlways = stencil.compareMode == FoxStencilCompareMode.ALWAYS;
 
-		var isBoth = stencil.triangleFace == FoxTriangleFace.FRONT_AND_BACK;
-		var ignored = bgfx.STENCIL_TEST_ALWAYS | bgfx.STENCIL_OP_FAIL_S_KEEP | bgfx.STENCIL_OP_FAIL_Z_KEEP | bgfx.STENCIL_OP_PASS_Z_KEEP;
-		var isFront = (stencil.triangleFace == FoxTriangleFace.FRONT) != isFlipped;
-		__stencilFront = isBoth || isFront ? value : ignored;
-		__stencilBack = isBoth ? bgfx.STENCIL_NONE : (isFront ? ignored : value);
+		// Both faces are compared, only the actions are for a single one
+		var compare = backend.__getStencilCompareMode(cast stencil.compareMode);
+		var common = bgfx.stencilFuncRef(stencil.value) | bgfx.stencilFuncRmask(isSingle && isAlways ? 0 : stencil.readMask);
+		var value = common | compare
+			| backend.__getBGFXStencilOpFailS(cast stencil.actionOnFail)
+			| backend.__getBGFXStencilOpFailZ(cast stencil.actionOnDepthFail)
+			| backend.__getBGFXStencilOpPassZ(cast stencil.actionOnBothPass);
+		// The Direct3D 11 driver of Intel uses the front for both faces if the back is ALWAYS and KEEP, EQUAL with an empty mask is the same
+		var ignored = common | (isAlways ? bgfx.STENCIL_TEST_EQUAL : compare)
+			| bgfx.STENCIL_OP_FAIL_S_KEEP | bgfx.STENCIL_OP_FAIL_Z_KEEP | bgfx.STENCIL_OP_PASS_Z_KEEP;
+
+		__stencilFront = face == FoxTriangleFace.BACK ? ignored : value;
+		if(isSingle && !isLine) __stencilBack = face == FoxTriangleFace.BACK ? value : ignored; // Lines only have a front
+		// Both faces share the read mask of the front one, bgfx takes the write mask from the other
+		__stencilBack = (__stencilBack & ~bgfx.stencilFuncRmask(0xFF)) | bgfx.stencilFuncRmask(stencil.writeMask);
 	}
 
 	/**
@@ -674,8 +682,21 @@ class FoxRenderer {
 		var indexBuffer:FoxIndexBuffer = cast buffers[FoxVertexBufferType.INDICES];
 		var elements = indexBuffer?.count ?? 0;
 		if(elements == 0) return false;
-		var indices = indexBuffer.getHandle();
-		var vertices = FoxMeshBuffer.get(buffers, program.attributes);
+		var handle = program.program;
+		var indices:BGFXDynamicIndexBuffer = null, vertices:BGFXDynamicVertexBuffer = null;
+		var isThickLine = __lineWidth > 1;
+		if(isThickLine) {
+			var lines = FoxMeshBuffer.getLines(buffers, program.attributes, renderMode == LINE_STRIP);
+			handle = getLineProgram(shader);
+			if(handle == null || lines == null) return false;
+			indices = lines.indices;
+			vertices = lines.vertices;
+			elements = lines.count;
+		}
+		else {
+			indices = indexBuffer.getHandle();
+			vertices = FoxMeshBuffer.get(buffers, program.attributes);
+		}
 		if(indices == null || vertices == null) return false;
 
 		var bgfx = context.bgfx;
@@ -695,6 +716,13 @@ class FoxRenderer {
 			__viewFrame = context.__frameId;
 		}
 		shader.__submitUniforms();
+		if(isThickLine) {
+			__lineData[0] = __lineWidth / __viewport.width;
+			__lineData[1] = __lineWidth / __viewport.height;
+			__lineData[2] = __viewport.width;
+			__lineData[3] = __viewport.height;
+			bgfx.setUniform(getUniform("u_foxLine", BGFXUniformType.VEC4).handle, __lineData, 1);
+		}
 
 		bgfx.setDynamicVertexBuffer(0, vertices);
 		bgfx.setDynamicIndexBufferIndices(indices, 0, elements);
@@ -706,7 +734,7 @@ class FoxRenderer {
 			var y = bottomLeft ? getTargetHeight() - __scissor.y - __scissor.height : __scissor.y;
 			bgfx.setScissor(Std.int(__scissor.x), Std.int(y), Std.int(__scissor.width), Std.int(__scissor.height));
 		}
-		bgfx.submit(__view, program.program, 0, bgfx.DISCARD_ALL);
+		bgfx.submit(__view, handle, 0, bgfx.DISCARD_ALL);
 
 		FoxRenderer.drawCalls += 1;
 		FoxRenderer.verticesDrawn += elements * count;
@@ -839,36 +867,57 @@ class FoxRenderer {
 		Translates and compiles a shader. Returns `null` if it fails, with the errors in the log.
 	**/
 	public static function createProgramFromSources(vertexSource:String, fragmentSource:String, ?shaderAssetsKey:String):FoxShaderProgramData {
-		shaderAssetsKey ??= "<anonymous>";
-		var bgfx = context.bgfx;
-		var caps = bgfx.getCaps();
-
-		var translated:FoxTranslatedShader;
-		try {
-			translated = FoxShaderTranslator.translate(vertexSource, fragmentSource, caps.homogeneousDepth, caps.originBottomLeft);
-		} catch(e:haxe.Exception) {
-			FoxLog.warning("FoxRenderer", 'Error translating the shader $shaderAssetsKey: ${e.message}');
-			return null;
-		}
-
-		var vertex = compileShader(translated.vertex, translated.varyingDef, true, shaderAssetsKey);
-		var fragment = vertex == null ? null : compileShader(translated.fragment, translated.varyingDef, false, shaderAssetsKey);
-		if(fragment == null) {
-			if(vertex != null) bgfx.destroyShader(vertex);
-			return null;
-		}
+		var translated = translateShader(vertexSource, fragmentSource, shaderAssetsKey, false);
+		var program = createProgram(translated, shaderAssetsKey);
+		if(program == null) return null;
 
 		var attributes = 0;
 		for(i => name in ["Position", "TexCoord", "Normal", "Tangent", "Color", "BoneWeight", "BoneIndex"])
 			if(translated.attributes.contains('foxlite_$name')) attributes |= 1 << i; // Same order as FoxVertexBufferType
 
 		return {
-			program: bgfx.createProgram(vertex, fragment, true),
+			program: program,
 			uniforms: translated.uniforms,
 			samplers: translated.samplers,
 			attributes: attributes | 1,
-			isInstanced: translated.attributes.contains("foxlite_InstanceData")
+			isInstanced: translated.attributes.contains("foxlite_InstanceData"),
+			line: null,
+			lineFailed: false
 		};
+	}
+
+	/**
+		Gets the version of a compiled shader for lines thicker than a pixel, its uniforms are the same
+	**/
+	static function getLineProgram(shader:FoxShader):BGFXProgram {
+		var program = shader.program;
+		if(program.line == null && !program.lineFailed) {
+			program.line = createProgram(translateShader(shader.__vertSource, shader.__fragSource, shader.assetsKey, true), shader.assetsKey);
+			program.lineFailed = program.line == null;
+		}
+		return program.line;
+	}
+
+	static function translateShader(vertexSource:String, fragmentSource:String, shaderAssetsKey:String, isLine:Bool):FoxTranslatedShader {
+		var caps = context.bgfx.getCaps();
+		try {
+			return FoxShaderTranslator.translate(vertexSource, fragmentSource, caps.homogeneousDepth, caps.originBottomLeft, isLine);
+		} catch(e:haxe.Exception) {
+			FoxLog.warning("FoxRenderer", 'Error translating the shader ${shaderAssetsKey ?? "<anonymous>"}: ${e.message}');
+			return null;
+		}
+	}
+
+	static function createProgram(translated:FoxTranslatedShader, shaderAssetsKey:String):BGFXProgram {
+		if(translated == null) return null;
+		shaderAssetsKey ??= "<anonymous>";
+		var vertex = compileShader(translated.vertex, translated.varyingDef, true, shaderAssetsKey);
+		var fragment = vertex == null ? null : compileShader(translated.fragment, translated.varyingDef, false, shaderAssetsKey);
+		if(fragment == null) {
+			if(vertex != null) context.bgfx.destroyShader(vertex);
+			return null;
+		}
+		return context.bgfx.createProgram(vertex, fragment, true);
 	}
 
 	static function compileShader(source:String, varyingDef:String, isVertex:Bool, shaderAssetsKey:String):BGFXShader {

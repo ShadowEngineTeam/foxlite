@@ -114,6 +114,39 @@ class FoxVertexBuffer {
 		version++;
 	}
 
+	/**
+		Gets a function that reads the elements of the data
+
+		@param normalized If integers become values from -1 to 1 (or 0 to 1 in the case of unsigned)
+	**/
+	public function getReader(normalized:Bool):Int->Float {
+		var data:ArrayBufferView = this.data;
+		inline function scale(max:Float):Float return normalized ? 1 / max : 1;
+		switch(type) {
+			case TypedArray.Float32:
+				var a:lime.utils.Float32Array = cast data;
+				return i -> a[i];
+			case TypedArray.Int8:
+				var a:lime.utils.Int8Array = cast data, s = scale(127);
+				return i -> a[i] * s;
+			case TypedArray.Int16:
+				var a:lime.utils.Int16Array = cast data, s = scale(32767);
+				return i -> a[i] * s;
+			case TypedArray.Int32:
+				var a:lime.utils.Int32Array = cast data, s = scale(2147483647);
+				return i -> a[i] * s;
+			case TypedArray.Uint16:
+				var a:lime.utils.UInt16Array = cast data, s = scale(65535);
+				return i -> a[i] * s;
+			case TypedArray.Uint32:
+				var a:lime.utils.UInt32Array = cast data, s = scale(4294967295.0);
+				return i -> a[i] * s;
+			default:
+				var a:UInt8Array = cast data, s = scale(255);
+				return i -> a[i] * s;
+		}
+	}
+
 	public function dispose() {
 		for(buffer in __meshBuffers) buffer.dispose();
 		__meshBuffers.resize(0);

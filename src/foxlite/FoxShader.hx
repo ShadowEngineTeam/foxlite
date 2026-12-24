@@ -59,7 +59,9 @@ typedef FoxShaderProgramData = {
 	uniforms:Array<FoxShaderUniform>,
 	samplers:Array<FoxShaderSampler>,
 	attributes:Int, // A bit for each FoxVertexBufferType
-	isInstanced:Bool
+	isInstanced:Bool,
+	line:BGFXProgram, // For lines thicker than a pixel, it's compiled when needed
+	lineFailed:Bool
 }
 
 class FoxShader {
@@ -537,7 +539,10 @@ class FoxShader {
 	}
 
 	public function disposeProgram() {
-		if(program != null && !__isCombined) context.bgfx.destroyProgram(program.program);
+		if(program != null && !__isCombined) {
+			context.bgfx.destroyProgram(program.program);
+			if(program.line != null) context.bgfx.destroyProgram(program.line);
+		}
 		program = null;
 		shadow?.disposeProgram();
 	}

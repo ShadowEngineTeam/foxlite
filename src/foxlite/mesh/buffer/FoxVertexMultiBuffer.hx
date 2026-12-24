@@ -1,9 +1,11 @@
 package foxlite.mesh.buffer;
 
 import foxlite.mesh.buffer.FoxVertexBuffer;
+import foxlite.polyfill.TypedArray;
 import lime.graphics.bgfx.BGFXAttrib;
 import lime.graphics.bgfx.BGFXAttribType;
 import lime.graphics.bgfx.BGFXDynamicVertexBuffer;
+import lime.utils.Float32Array;
 
 typedef VertexBufferRegion = {
 	components:Int,
@@ -16,6 +18,8 @@ typedef VertexBufferRegion = {
 	An extension to `FoxVertexBuffer` to store multiple attributes in a single buffer
 **/
 class FoxVertexMultiBuffer extends FoxVertexBuffer {
+
+	static inline final COLUMNS = 4;
 
 	public var regions:Array<VertexBufferRegion> = [];
 
@@ -44,25 +48,57 @@ class FoxVertexMultiBuffer extends FoxVertexBuffer {
 	}
 
 	/**
-		Gets the updated buffer on the GPU, with a vec4 for each region
-
-		shortcut: every region must be a vec4 of floats without gaps, as in `FoxInstanceData`. Pack them if another layout is needed.
+		Gets the updated buffer on the GPU, with the 4 vec4 that `foxlite_InstanceData` reads
 	**/
 	public function getHandle():BGFXDynamicVertexBuffer {
 		if(!hasData || uploadedVersion == version) return handle;
 		var bgfx = context.bgfx;
+		var data = isPacked() ? data : pack();
 		if(handle != null && uploadedLength == data.byteLength) bgfx.updateDynamicVertexBuffer(handle, 0, bgfx.copy(data));
 		else {
 			if(handle != null) bgfx.destroyDynamicVertexBuffer(handle);
 			var layout = bgfx.createVertexLayout();
 			layout.begin(bgfx.getRendererType());
-			for(i in 0...regions.length) layout.add(BGFXAttrib.TEXCOORD0 + i, 4, BGFXAttribType.FLOAT);
+			for(i in 0...COLUMNS) layout.add(BGFXAttrib.TEXCOORD0 + i, 4, BGFXAttribType.FLOAT);
 			layout.end();
 			handle = bgfx.createDynamicVertexBufferMem(bgfx.copy(data), layout);
 		}
 		uploadedVersion = version;
 		uploadedLength = data.byteLength;
 		return handle;
+	}
+
+	// If the data can be used as it is
+	function isPacked():Bool {
+		if(type != TypedArray.Float32 || regions.length != COLUMNS) return false;
+		for(i => region in regions)
+			if(region.components != 4 || region.offset != i * 16 || region.stride != COLUMNS * 16) return false;
+		return true;
+	}
+
+	function pack():Float32Array {
+		var total = 0;
+		for(region in regions) {
+			var used = data.byteLength - region.offset - region.components * bytesPerElement;
+			if(used >= 0) total = Std.int(Math.max(total, 1 + Std.int(used / strideOf(region))));
+		}
+		var output = new Float32Array(total * COLUMNS * 4);
+		for(column in 0...COLUMNS) {
+			var region = regions[column];
+			var size = region == null ? 0 : Std.int(Math.min(region.components, 4));
+			var read = region == null ? null : getReader(region.normalized);
+			for(v in 0...total) for(c in 0...4) {
+				var index = c < size ? Std.int((region.offset + v * strideOf(region)) / bytesPerElement) + c : data.length;
+				// Same as a missing component in OpenGL: 0, 0, 0, 1
+				output[(v * COLUMNS + column) * 4 + c] = index < data.length ? read(index) : (c == 3 ? 1 : 0);
+			}
+		}
+		return output;
+	}
+
+	// 0 is for regions without gaps
+	inline function strideOf(region:VertexBufferRegion):Int {
+		return region.stride > 0 ? region.stride : region.components * bytesPerElement;
 	}
 
 	public override function dispose() {

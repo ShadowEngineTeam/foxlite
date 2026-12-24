@@ -51,8 +51,9 @@ class FoxShaderTranslator {
 	/**
 		@param homogeneousDepth Whether the depth of the clip space goes from -1 to 1 as in OpenGL, instead of 0 to 1
 		@param originBottomLeft Whether the first row of a framebuffer is the bottom one as in OpenGL
+		@param isLine If it's for the quads of `FoxLineBuffer`, `u_foxLine` is how much of the screen the lines take and then its size
 	**/
-	public static function translate(vertex:String, fragment:String, homogeneousDepth:Bool, originBottomLeft:Bool):FoxTranslatedShader {
+	public static function translate(vertex:String, fragment:String, homogeneousDepth:Bool, originBottomLeft:Bool, isLine:Bool=false):FoxTranslatedShader {
 		var frag = new FoxShaderStage(new FoxPreprocessor(false).process(fragment), false);
 		var vert = new FoxShaderStage(new FoxPreprocessor(true).process(vertex), true);
 
@@ -82,9 +83,11 @@ class FoxShaderTranslator {
 		for(i => v in varyings) def.add('${v.qualifier}${v.type} ${v.name} : TEXCOORD$i;\n');
 		for(name in attributes) for(input in FoxShaderStage.ATTRIBUTES.get(name)) def.add('${input.type} ${input.name} : ${input.semantic};\n');
 
+		if(isLine) def.add('vec4 a_texcoord7 : TEXCOORD7;\n');
+
 		return {
-			vertex: vert.build(varyings, samplers, homogeneousDepth, originBottomLeft),
-			fragment: frag.build(varyings, samplers, homogeneousDepth, originBottomLeft),
+			vertex: vert.build(varyings, samplers, homogeneousDepth, originBottomLeft, isLine),
+			fragment: frag.build(varyings, samplers, homogeneousDepth, originBottomLeft, isLine),
 			varyingDef: def.toString(),
 			uniforms: uniforms,
 			samplers: samplers,
@@ -1233,13 +1236,14 @@ private class FoxShaderStage {
 		}
 	}
 
-	public function build(varyings:Array<{name:String, type:String, expr:String, qualifier:String}>, samplers:Array<FoxShaderSampler>, homogeneousDepth:Bool, originBottomLeft:Bool):String {
+	public function build(varyings:Array<{name:String, type:String, expr:String, qualifier:String}>, samplers:Array<FoxShaderSampler>, homogeneousDepth:Bool, originBottomLeft:Bool, isLine:Bool):String {
 		var out = new StringBuf();
 		var main = new StringBuf();
 		var varyingNames = varyings.map(v -> v.name);
 
 		if(isVertex) {
 			var inputs = [for(n in usedAttributes()) for(i in ATTRIBUTES.get(n)) i.name];
+			if(isLine) inputs.push("a_texcoord7");
 			if(inputs.length > 0) out.add('$$input ${inputs.join(", ")}\n');
 			if(varyings.length > 0) out.add('$$output ${varyingNames.join(", ")}\n');
 		}
@@ -1263,6 +1267,7 @@ mat4 fl_mat4(mat3 m) { return mat4(vec4(m[0], 0.0), vec4(m[1], 0.0), vec4(m[2], 
 mat4 fl_mat4(mat2 m) { return mat4(vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)); }
 ');
 		if(usesInverse) out.add(INVERSE);
+		if(isVertex && isLine) out.add(LINE);
 
 		for(s in usedSamplers()) {
 			var slot = Lambda.find(samplers, o -> o.name == s.name).slot;
@@ -1330,7 +1335,7 @@ mat4 fl_mat4(mat2 m) { return mat4(vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), v
 		}
 		if(used.exists("gl_FrontFacing")) {
 			out.add('FL_GLOBAL bool fl_gl_FrontFacing;\n');
-			main.add('fl_gl_FrontFacing = gl_FrontFacing;\n');
+			main.add('fl_gl_FrontFacing = ${isLine ? "true" : "gl_FrontFacing"};\n');
 		}
 		if(!isVertex) out.add('FL_GLOBAL vec4 fl_FragData[${fragmentOutputs == 0 ? 1 : fragmentOutputs}];\n');
 
@@ -1347,6 +1352,14 @@ mat4 fl_mat4(mat2 m) { return mat4(vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), v
 				var isWritten = Lambda.exists(usedOf("varying"), n -> rename(n) == name);
 				out.add('${v.name} = ${isWritten ? v.expr : (v.type == "float" ? "0.0" : '${v.type}_splat(0.0)')};\n');
 			}
+			if(isLine && used.exists("foxlite_Position")) {
+				// Runs again to know where the other end is
+				var type = globals.get("foxlite_Position").type;
+				out.add('vec4 position = fl_gl_Position;\n');
+				out.add('${rename("foxlite_Position")} = ${type == "vec4" ? "vec4(a_texcoord7.xyz, 1.0)" : '$type(a_texcoord7.${"xyz".substr(0, components(type))})'};\n');
+				out.add('f_main();\n');
+				out.add('fl_gl_Position = fl_line(position, fl_gl_Position, a_texcoord7.w);\n');
+			}
 			if(!homogeneousDepth) out.add('fl_gl_Position.z = (fl_gl_Position.z + fl_gl_Position.w) * 0.5;\n');
 			if(!originBottomLeft) out.add('fl_gl_Position.y = -fl_gl_Position.y;\n');
 			out.add('gl_Position = fl_gl_Position;\n');
@@ -1355,6 +1368,20 @@ mat4 fl_mat4(mat2 m) { return mat4(vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), v
 		out.add('}\n');
 		return out.toString();
 	}
+
+	// An end behind the camera moves to where the line comes into view.
+	// shortcut: its colors and UVs stay the same, so they stretch. Give each vertex all the attributes of the other end if that's visible.
+	static final LINE = "uniform vec4 u_foxLine;
+vec4 fl_line(vec4 a, vec4 b, float side) {
+	float da = a.z + a.w, db = b.z + b.w;
+	vec4 from = da < 0.0 && db > 0.0 ? mix(a, b, da / (da - db)) : a;
+	vec4 to = db < 0.0 && da > 0.0 ? mix(b, a, db / (db - da)) : b;
+	vec2 d = (to.xy / to.w - from.xy / from.w) * u_foxLine.zw;
+	float size = length(d);
+	vec2 normal = size > 0.0 ? vec2(-d.y, d.x) / size : vec2(0.0, 0.0);
+	return vec4(from.xy + normal * u_foxLine.xy * side * from.w, from.zw);
+}
+";
 
 	static final INVERSE = "mat3 fl_inverse(mat3 m) {
 	vec3 r0 = cross(m[1], m[2]), r1 = cross(m[2], m[0]), r2 = cross(m[0], m[1]);
