@@ -67,7 +67,7 @@ Many things can change throughout its lifecycle, many things are way too simple 
 
   
 
-Install it via haxelib:
+Install it via git:
 
 ```bash
 
