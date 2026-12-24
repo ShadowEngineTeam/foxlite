@@ -205,7 +205,7 @@ vec2 fox_textureBufferVec2(sampler2D data, int i, float pixelSize) {
 	#endif
 	i /= 2;
 
-	#if __VERSION__ >= 300
+	#if __VERSION__ >= 300 || defined(FOXLITE_BGFX)
 	vec4 s = texelFetch(data, ivec2(i, 0), 0);
 	#elif defined(VERTEX)
 	vec4 s = texture2DLod(data, vec2(float(i) * pixelSize, 0), 0.0);
@@ -216,7 +216,7 @@ vec2 fox_textureBufferVec2(sampler2D data, int i, float pixelSize) {
 }
 
 vec4 fox_textureBufferVec4(sampler2D data, int i, float pixelSize) {
-	#if __VERSION__ >= 300
+	#if __VERSION__ >= 300 || defined(FOXLITE_BGFX)
 		return texelFetch(data, ivec2(i, 0), 0);
 	#elif defined(VERTEX)
 		return texture2DLod(data, vec2(float(i) * pixelSize, 0), 0.0);
@@ -227,7 +227,7 @@ vec4 fox_textureBufferVec4(sampler2D data, int i, float pixelSize) {
 
 mat4 fox_textureBufferMat4(sampler2D data, int i, float pixelSize) {
 	i *= 4;
-	#if __VERSION__ >= 300
+	#if __VERSION__ >= 300 || defined(FOXLITE_BGFX)
 	vec4 c0 = texelFetch(data, ivec2(i  , 0), 0);
 	vec4 c1 = texelFetch(data, ivec2(i+1, 0), 0);
 	vec4 c2 = texelFetch(data, ivec2(i+2, 0), 0);

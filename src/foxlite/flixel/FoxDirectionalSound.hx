@@ -167,7 +167,7 @@ class FoxDirectionalSound extends FoxObject {
 		playDistance = propagationSpeed == 0 ? 0 : Vector3D.distance(globalPosition, pos);
 
 		if(playDistance == 0) {
-			sound?.play(true, startTime, endTime);
+			_playSound(startTime, endTime);
 			return;
 		}
 
@@ -185,8 +185,14 @@ class FoxDirectionalSound extends FoxObject {
 	}
 
 	function _play() {
-		sound?.play(true, queued.queuedStartTime, queued.queuedEndTime);
+		_playSound(queued.queuedStartTime, queued.queuedEndTime);
 		playDistance = 0;
+	}
+
+	function _playSound(startTime:Float, ?endTime:Float) {
+		if(sound == null) return;
+		sound.endTime = endTime;
+		sound.play(true, startTime);
 	}
 
 	public override function destroy() {

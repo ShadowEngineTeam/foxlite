@@ -105,7 +105,7 @@ class FoxJSONLoader {
 			if(Std.isOfType(mat.alphaScissor, Bool)) material.alphaScissor = mat.alphaScissor;
 			if(Std.isOfType(mat.depthWrite, Bool)) material.depthWrite = mat.depthWrite;
 			if(Std.isOfType(mat.renderPriority, Int)) material.renderPriority = mat.renderPriority;
-			if(mat.wireframe == true) material.renderMode = 0x0001; // GL.LINES
+			if(mat.wireframe == true) material.renderMode = 0x0001; // FoxRenderer.LINES
 			if(Std.isOfType(mat.lineWidth, Int) || Std.isOfType(mat.lineWidth, Float)) material.lineWidth = mat.lineWidth;
 
 			if(mat.params != null) {

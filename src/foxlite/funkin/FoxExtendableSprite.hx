@@ -1,3 +1,3 @@
 package foxlite.funkin;
 
-typedef FoxExtendableSprite = funkin.backend.FunkinSprite;
+typedef FoxExtendableSprite = flixel.FlxSprite;

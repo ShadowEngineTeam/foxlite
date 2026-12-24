@@ -152,8 +152,7 @@ class FoxLightData {
 		for(i in 0...FoxLightData.MAX_SPOT_LIGHTS) spotLightBuffer.push(new UniformSpotLight());
 		for(i in 0...FoxLightData.MAX_AREA_LIGHTS) areaLightBuffer.push(new UniformAreaLight());
 
-		var gl = FoxRenderer.getContext().gl;
-		var maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) ?? 4096;
+		var maxTexSize = FoxRenderer.getContext().bgfx.getCaps().limits.maxTextureSize;
 		shadowMapMaxWidth = maxTexSize;
 		shadowMapMaxHeight = maxTexSize;
 		FoxRenderer.allocationsThisFrame += (
@@ -403,15 +402,14 @@ class FoxLightData {
 	}
 
 	public function clearShadowMaps() {
-		var context = FoxRenderer.getContext();
 		if(directionalLights.length > 0) {
 			FoxRenderer.setTarget(directionalShadowAtlas);
-			context.clear();
+			FoxRenderer.clear();
 		}
 
 		@:privateAccess if(orderedSpotLights.root != null) {
 			FoxRenderer.setTarget(spotShadowAtlas);
-			context.clear();
+			FoxRenderer.clear();
 		}
 	}
 

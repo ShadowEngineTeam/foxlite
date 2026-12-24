@@ -34,7 +34,6 @@ import foxlite.system.FoxDrawTree;
 import foxlite.system.FoxDrawTreeNode;
 import foxlite.texture.FoxFramebuffer;
 import foxlite.texture.FoxMipFilter;
-import lime.graphics.opengl.GL;
 import lime.math.Vector2;
 import openfl.geom.Rectangle;
 import openfl.ui.GameInput;
@@ -138,7 +137,6 @@ class FoxRenderPass {
 
 	public function pass(camera:FoxCamera, drawGroups:Array<FoxDrawTree>, framebuffer:FoxFramebuffer) {
 		var context = framebuffer.context;
-		var gl = context.gl;
 		var visibilityLayers = camera.modelLayers;
 
 		FoxRenderer.setTarget(framebuffer);
@@ -147,16 +145,15 @@ class FoxRenderPass {
 		if(clear) {
 			if(useCameraColor) {
 				var c = camera.bgColor;
-				context.clear(((c >> 16) & 0xFF) / 255, ((c >> 8) & 0xFF) / 255, (c & 0xFF) / 255, ((c >> 24) & 0xFF) / 255);
+				FoxRenderer.clear(((c >> 16) & 0xFF) / 255, ((c >> 8) & 0xFF) / 255, (c & 0xFF) / 255, ((c >> 24) & 0xFF) / 255);
 			}
 			else {
 				var c:Array<Float> = clearColor;
-				context.clear(c[0], c[1], c[2], c[3]);
+				FoxRenderer.clear(c[0], c[1], c[2], c[3]);
 			}
 		}
 		else if(clearDepthAndStencil) FoxRenderer.clearDepthStencil();
-		// Context3D resets the viewport, so we have to set it again
-		GL.viewport(Std.int(region.x), Std.int(region.y), region.width <= 0 ? framebuffer.width : Std.int(region.width), region.height <= 0 ? framebuffer.height : Std.int(region.height));
+		FoxRenderer.setViewport(Std.int(region.x), Std.int(region.y), Std.int(region.width), Std.int(region.height));
 		//FoxRenderer.setScissorRect(scissor);
 
 		for(g in groups) {
@@ -170,13 +167,14 @@ class FoxRenderPass {
 					continue; // Please assign a shader...
 				}
 
-				// Sets the GL context and updates material params
+				// Compiles it if it's new, then updates material params
+				FoxRenderer.useShader(matShader);
 				setGlobals(mat, matShader, camera, framebuffer);
 
 				if(matShader.__hasLights) {
 					(mat.lightData ?? camera.lightData)?.updateShaderLights(matShader);
 				}
-				var samplerId = FoxRenderer.useMaterial(context, mat);
+				FoxRenderer.useMaterial(context, mat, matShader);
 
 				// Set camera transforms
 				matShader.setMatrix4("projection", camera.projectionMatrix);
@@ -186,7 +184,7 @@ class FoxRenderPass {
 				matShader.setMatrix4("invView", camera.__invViewMatrix);
 				if(FoxRenderer.calculateMotionVectors) matShader.setMatrix4("prevView", camera.__prevViewMatrix);
 
-				render(data, matShader, visibilityLayers, samplerId);
+				render(data, matShader, visibilityLayers);
 			}
 		}
 
@@ -207,9 +205,9 @@ class FoxRenderPass {
 
 		FoxRenderer.setTarget(shadowFramebuffer);
 		onShadowPrePass.dispatch();
-		if(clearShadowMap) context.clear(0, 0, 0, 0, 1, 0, 6);
+		if(clearShadowMap) FoxRenderer.clearDepthStencil();
 
-		GL.viewport(Std.int(__shadowMapRegion.x), Std.int(__shadowMapRegion.y), __shadowMapRegion.width <= 0 ? shadowFramebuffer.width : Std.int(__shadowMapRegion.width), __shadowMapRegion.height <= 0 ? shadowFramebuffer.height : Std.int(__shadowMapRegion.height));
+		FoxRenderer.setViewport(Std.int(__shadowMapRegion.x), Std.int(__shadowMapRegion.y), Std.int(__shadowMapRegion.width), Std.int(__shadowMapRegion.height));
 
 		var viewMatrix = light.viewMatrix;
 
@@ -228,11 +226,12 @@ class FoxRenderPass {
 					continue; // Please assign a shader...
 				}
 				else matShader = matShader.shadow;
+				FoxRenderer.useShader(matShader);
 
 				iResolution.setTo(glTex.__width, glTex.__height);
 				matShader.setVector2("iResolution", iResolution);
 
-				var samplerId = FoxRenderer.useMaterialForShadow(context, mat);
+				FoxRenderer.useMaterialForShadow(context, mat, matShader);
 				
 				shadowNode.material = data.material;
 				shadowNode.meshes = data.meshes;
@@ -242,7 +241,7 @@ class FoxRenderPass {
 				matShader.setMatrix4("projection", light.projectionMatrix);
 				matShader.setMatrix4("view", viewMatrix);
 				
-				render(shadowNode, matShader, visibilityLayers, samplerId);
+				render(shadowNode, matShader, visibilityLayers);
 			}
 		}
 		onShadowPostPass.dispatch();
@@ -270,7 +269,7 @@ class FoxRenderPass {
 		clearShadowMap = prevClear;
 	}
 
-	public function render(data:FoxDrawTreeNode, _shader:FoxShader, layers:FoxLayer, samplerOffset:Int=0) {
+	public function render(data:FoxDrawTreeNode, _shader:FoxShader, layers:FoxLayer) {
 		var meshIterator = data.meshes.iterator();
 		var prevModel:FoxModel = null;
 		for(model in data.models) {
@@ -284,42 +283,18 @@ class FoxRenderPass {
 				if(FoxRenderer.calculateMotionVectors) _shader.setMatrix4("prevModel", model.__prevTransform);
 						
 				// -- Skinned mesh --
-				var skinloc = _shader.__uSkinnedLocation;
-				if(skinloc != -1) {
-					if(model.skin == null || model.skin.bones.length == 0) {
-						GL.uniform1i(cast skinloc, 0);	// uSkinned = false
-						FoxRenderer.useTexture(samplerOffset, FoxRenderer.BLACK_PIXEL);
-						GL.uniform1i(cast _shader.__bonesDataLocation, samplerOffset); // BONESDATA to red pixel
-
-						if(FoxRenderer.calculateMotionVectors) {
-							samplerOffset += 1;
-							FoxRenderer.useTexture(samplerOffset, FoxRenderer.BLACK_PIXEL);
-							GL.uniform1i(cast _shader.__prevBonesDataLocation, samplerOffset);
-						}
-					}
-					else {
-						// Upload bone transforms
-						var boneData = model.skin.boneData;
-						FoxRenderer.useTexture(samplerOffset, boneData);
-						GL.uniform1i(cast _shader.__bonesDataLocation, samplerOffset); // Set BONESDATA to bones buffer
-						GL.uniform1f(cast _shader.__bonesDataSizeLocation, 1 / boneData.getLength()); // BONESDATA texel size
-
-						if(FoxRenderer.calculateMotionVectors) {
-							samplerOffset += 1;
-							var prevBoneData = model.skin.__prevBoneData;
-							FoxRenderer.useTexture(samplerOffset, prevBoneData);
-							GL.uniform1i(cast _shader.__prevBonesDataLocation, samplerOffset); // Set PREV_BONESDATA to prev bones buffer
-						}
-
-						GL.uniform1i(cast skinloc, 1); // uSkinned = true
-					}
+				if(_shader.__isSkinned) {
+					var skin = model.skin;
+					var isSkinned = skin != null && skin.bones.length > 0;
+					_shader.setBool("uSkinned", isSkinned);
+					_shader.setSampler2D("BONESDATA", isSkinned ? skin.boneData : FoxRenderer.BLACK_PIXEL);
+					if(isSkinned) _shader.setFloat("BONESDATA_TWIDTH", 1 / skin.boneData.getLength()); // Texel size
+					if(FoxRenderer.calculateMotionVectors)
+						_shader.setSampler2D("PREV_BONESDATA", isSkinned ? skin.__prevBoneData : FoxRenderer.BLACK_PIXEL);
 				}
 
 				// -- Instanced mesh
-				var instloc = _shader.__uInstancedLocation;
-				if(instloc != -1) {
-					GL.uniform1i(cast instloc, model.isInstanced() ? 1 : 0);
-				}
+				if(_shader.__isInstanced) _shader.setBool("uInstanced", model.isInstanced());
 			}
 			model.renderMesh(mesh, _shader);
 		}

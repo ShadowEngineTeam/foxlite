@@ -72,14 +72,14 @@ class FoxMaterial {
 	public var renderPriority(default, set):Int = 0;
 
 	/**
-		The render mode of this material, switches between `GL.TRIANGLES` and `GL.LINES`.
+		The render mode of this material, switches between `FoxRenderer.TRIANGLES`, `LINES` and `LINE_STRIP`.
 
 		To render models in wireframe mode, use the later.
 	**/
-	public var renderMode:Int = 0x0004; // Only for initialization, corresponds to GL.TRIANGLES
+	public var renderMode:Int = 0x0004; // Only for initialization, corresponds to FoxRenderer.TRIANGLES
 
 	/**
-		Used when `renderMode`  is `GL.LINES`
+		Used when `renderMode`  is `FoxRenderer.LINES`. __Note:__ bgfx has no line width, they are always 1 pixel wide.
 	**/
 	public var lineWidth:Float = 1;
 
@@ -347,7 +347,7 @@ class FoxMaterial {
 	public static function createLine(?shaderFlags:Array<String>, thickness:Float=1):FoxMaterial {
 		if(shaderFlags == null) shaderFlags = ["SOLID", "VERTEX_COLORS"];
 		var mat = FoxMaterial.createMinimal(shaderFlags);
-		mat.renderMode = 1; // GL.LINES
+		mat.renderMode = 1; // FoxRenderer.LINES
 		mat.lineWidth = thickness;
 		return mat;
 	}
@@ -359,7 +359,7 @@ class FoxMaterial {
 	public static function createLineShaded(?shaderFlags:Array<String>, thickness:Float=1):FoxMaterial {
 		if(shaderFlags == null) shaderFlags = ["SOLID", "VERTEX_COLORS"];
 		var mat = FoxMaterial.createBasic(shaderFlags);
-		mat.renderMode = 1; // GL.LINES
+		mat.renderMode = 1; // FoxRenderer.LINES
 		mat.lineWidth = thickness;
 		return mat;
 	}
@@ -370,7 +370,7 @@ class FoxMaterial {
 	public static function createLineCustom(shaderPath:String, ?shaderFlags:Array<String>, thickness:Float=1):FoxMaterial {
 		if(shaderFlags == null) shaderFlags = ["SOLID", "VERTEX_COLORS"];
 		var mat = FoxMaterial.createCustom(shaderPath, shaderFlags);
-		mat.renderMode = 1; // GL.LINES
+		mat.renderMode = 1; // FoxRenderer.LINES
 		mat.lineWidth = thickness;
 		return mat;
 	}

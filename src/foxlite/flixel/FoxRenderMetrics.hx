@@ -95,10 +95,9 @@ class FoxRenderMetrics extends FlxSpriteGroup {
 		output = StringTools.replace(output, "$6", '${Math.round(cpuFPS)}');
 		output = StringTools.replace(output, "$7", '${Math.round(gpuFPS)}');
 
-		var version = FoxRenderer.getGLVersion();
 		var ctx = FoxRenderer.renderContext;
 		if(ctx == "") ctx = "(UNINITIALIZED)";
-		output = StringTools.replace(output, "$8", '${ctx} ${version}');
+		output = StringTools.replace(output, "$8", ctx);
 		output = StringTools.replace(output, "$9", '$extraInfo');
 
 		text.text = output;

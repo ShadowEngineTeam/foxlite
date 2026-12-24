@@ -1,44 +1,55 @@
 package foxlite.renderer;
 
 import EReg;
-import Reflect;
 import StringTools;
-import StringBuf;
+import haxe.Int64;
 import haxe.ds.List;
 import haxe.ds.StringMap;
-import haxe.ds.GenericStack;
 import foxlite.FoxCache;
 import foxlite.FoxShader;
 import foxlite.culling.BoundingBox;
 import foxlite.instancing.FoxInstanceData;
 import foxlite.lights.FoxLightData;
-import foxlite.loaders.FoxLoaderUtil;
 import foxlite.material.FoxBlendMode;
 import foxlite.material.FoxMaterial;
 import foxlite.material.FoxDepthCompareMode;
+import foxlite.material.FoxTriangleFace;
 import foxlite.math.FoxMathUtil;
 import foxlite.mesh.FoxMesh;
+import foxlite.mesh.buffer.FoxIndexBuffer;
+import foxlite.mesh.buffer.FoxMeshBuffer;
 import foxlite.mesh.buffer.FoxVertexBufferType;
 import foxlite.mesh.buffer.FoxVertexBuffer;
 import foxlite.mesh.buffer.FoxVertexMultiBuffer;
 import foxlite.polyfill.VectorFactory;
+import foxlite.renderer.FoxShaderTranslator;
 import foxlite.flixel.FlxTypedSignalImpl;
-import foxlite.system.Int32BufferCache;
 import foxlite.texture.FoxCubemapSide;
 import foxlite.texture.FoxFramebuffer;
-import foxlite.texture.FoxFramebufferCubemap;
 import foxlite.texture.FoxTexture;
 import foxlite.texture.FoxTextureFilter;
 import foxlite.texture.FoxMipFilter;
 import foxlite.texture.FoxWrapMode;
 import foxlite.polyfill.TypedArray;
+import foxlite.stencil.FoxStencilAction;
 
-import lime.graphics.opengl.GL;
-import lime.utils.DataPointer;
-import lime.utils.Float32Array;
+import lime.graphics.bgfx.BGFXDynamicVertexBuffer;
+import lime.graphics.bgfx.BGFXFrameBuffer;
+import lime.graphics.bgfx.BGFXShader;
+import lime.graphics.bgfx.BGFXShaderType;
+import lime.graphics.bgfx.BGFXTexture;
+import lime.graphics.bgfx.BGFXTextureFormat;
+import lime.graphics.bgfx.BGFXUniform;
+import lime.graphics.bgfx.BGFXUniformType;
+import lime.graphics.bgfx.BGFXViewMode;
+import lime.utils.UInt8Array;
 import openfl.display3D.Context3D;
+import openfl.display3D.Program3D.BGFXUniformCache;
+import openfl.display3D._internal.ShaderCache;
+import openfl.display3D.backends.bgfx.BGFXContext3D;
 import openfl.display3D.textures.CubeTexture;
 import openfl.display3D.textures.Texture;
+import openfl.display3D.textures.TextureBase;
 import openfl.geom.Rectangle;
 import flixel.FlxG;
 
@@ -46,34 +57,10 @@ import flixel.FlxG;
 import sys.thread.Mutex;
 #end
 
-typedef FoxGLExtensions = {
-	?anisotropic:Dynamic,
-	?drawBuffersEXT:Dynamic, // WebGL 1
-	?depthTexture:Dynamic,
-	?textureFloat:Dynamic,
-	?textureHalfFloat:Dynamic,
-	?elementIndexUint:Dynamic, // WebGL 1
-	?instancedArrays:Dynamic, // WebGL 1 / ES 2
-	?textureCompression:Dynamic,
-	?blend_minmax:Dynamic,
-	// Compressed textures
-	?astc:Dynamic,
-	// S3TC
-	?s3tc:Dynamic,
-	?s3tc_srgb:Dynamic,
-	?rgtc:Dynamic,
-	?bptc:Dynamic,
-	// Android
-	?etc1:Dynamic, // gles2
-	?etc2:Dynamic, // gles3
-	// Hardware shadows
-	?shadowSamplers:Dynamic, // gles2
-	// Shaders
-	?programBinary:Dynamic // Shader cache: gles2, gles3, gl3+
-};
-
-// For shader debug
-@:dox(hide) typedef IncludeStackInfo = {line:Int, fileName:String}
+/**
+	A uniform on the GPU. bgfx shares them by name between all the shaders, `owner` is the last one that set it.
+**/
+typedef FoxUniformHandle = {handle:BGFXUniform, size:Int, owner:Dynamic, frame:Int}
 
 // TODO: Make this a singleton so we don't use this many static vars
 class FoxRenderer {
@@ -88,24 +75,39 @@ class FoxRenderer {
 	public static var renderedInstances:Int = 0;
 	public static var allocationsThisFrame:Int = 0;
 	/**
-		The GL render context name FoxLite is running on, this can be:
-		- OPENGL: Windows/Linux
-		- WEBGL: Browsers
-		- OPENGLES: Mobile, ES devices
+		The name of the graphics API that bgfx is running on, for example: DIRECT3D 11, VULKAN, METAL or OPENGL
 	**/
 	public static var initialized:Bool = false;
 	public static var renderContext:String = "";
 	public static var glDeviceName:String = "";
-	public static var __blendMode:FoxBlendMode = -1;
-	public static var __depthTest:Bool = true;
-	public static var __stencilTest:Bool = false;
-	public static var __scissorTest:Bool = false;
 
-	public static var __indexBuffer:Dynamic = null;
+	// Same values as OpenGL
+	public static inline final STATIC_DRAW:Int = 0x88E4;
+	public static inline final DYNAMIC_DRAW:Int = 0x88E8;
+	public static inline final LINES:Int = 0x0001;
+	public static inline final LINE_STRIP:Int = 0x0003;
+	public static inline final TRIANGLES:Int = 0x0004;
 
-	public static var renderMode:Int = GL.TRIANGLES;
-	public static var maxAnisotropy:Int = 0;
-	public static var extensions:FoxGLExtensions = {};
+	public static var renderMode:Int = TRIANGLES;
+
+	// State of the next draws
+	static var __state:Int64 = Int64.make(0, 0);
+	static var __culling:FoxTriangleFace = FoxTriangleFace.NONE;
+	static var __stencilFront:Int = 0;
+	static var __stencilBack:Int = 0;
+	static var __scissor:Rectangle = null;
+
+	static var __targetSide:FoxCubemapSide = 0;
+	static var __viewport:Rectangle = new Rectangle();
+
+	// The bgfx view that draws go to, -1 if it has to be made
+	static var __view:Int = -1;
+	static var __viewFrame:Int = -1;
+
+	static final __uniforms:Map<String, FoxUniformHandle> = new StringMap();
+	static var __emptyShadow:FoxTexture = null;
+	static var __emptyCube:FoxTexture = null;
+	static var __noInstance:FoxVertexMultiBuffer = null;
 
 	/**
 		If true, all scenes __must__ rebuild their draw groups.
@@ -137,22 +139,16 @@ class FoxRenderer {
 	public static var calculateMotionVectors:Bool = false;
 
 	/**
-		If enabled, raw buffer data loaded from models will be stored in `FoxVertexBuffer`s, allowing you to modify them
-		and upload them to the GPU
-	**/
-	public static var preserveGLBufferData:Bool = false;
-
-	/**
 		If enabled, textures will be loaded synchronously
 
 		This might have issues in HTML5 as lime only supports async loading
 	**/
 	public static var forceSyncLoading:Bool = false;
 
-	public static var compressedTexturesSupported:Bool = false;
-
 	/**
-		If greater than 0, forces the renderer to render using `GL.LINES` with the specified width
+		If greater than 0, forces the renderer to render lines
+
+		__Note:__ bgfx has no line width, they are always 1 pixel wide.
 	**/
 	public static var debugWireframe:Float = 0.0;
 	public static var __shader:FoxShader = null;
@@ -198,134 +194,40 @@ class FoxRenderer {
 
 	public static function staticInit() {
 		if(FoxRenderer.initialized) return;
-		var window = getWindow();
-		var gl = getContext().gl;
-		#if (flash || cairo)
-		var msg = "This platform does not support hardware-accelerated graphics! FoxLite will not work!";
-		window.alert(msg, "Get a GPU");
-		#end
-		
-		FoxRenderer.renderContext = '${window.context.type}'.toUpperCase();
-		FoxRenderer.glDeviceName = gl.getParameter(gl.RENDERER);
-		FoxLog.log('FoxRenderer', 'lime is ${renderContext} (${Std.string(GL.context)}):\n    - OpenGL Version: ${GL.getParameter(context.gl.SHADING_LANGUAGE_VERSION)}\n    - GLSL: #version ${getGLSLVersion()}\n    - Device: $glDeviceName');
-	
-		// Activate extensions
-		extensions.drawBuffersEXT = GL.getExtension("ARB_draw_buffers")
-								 ?? GL.getExtension("EXT_draw_buffers")
-								 ?? GL.getExtension("WEBGL_draw_buffers");
+		var bgfx = getContext().bgfx;
 
-		extensions.depthTexture = GL.getExtension("WEBGL_depth_texture") // Allow the use of gl.DEPTH_STENCIL_ATTACHMENT
-							   ?? GL.getExtension("OES_depth_texture");
-
-		extensions.anisotropic = GL.getExtension("EXT_texture_filter_anisotropic")
-  							  ?? GL.getExtension("MOZ_EXT_texture_filter_anisotropic")
-  							  ?? GL.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
-
-		if(extensions.anisotropic != null) {
-			maxAnisotropy = GL.getParameter(extensions.anisotropic.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-		}
-
-		// Those don't really return anything but we keep them in the object for tracking our extensions
-		extensions.textureFloat = GL.getExtension("OES_texture_float")
-							   ?? GL.getExtension("ARB_texture_float");
-
-		extensions.textureHalfFloat = GL.getExtension("OES_texture_half_float")
-								   ?? GL.getExtension("ARB_half_float_pixel")
-								   ?? GL.getExtension("ARB_half_float_vertex");
-
-		extensions.elementIndexUint = GL.getExtension("OES_element_index_uint");
-
-		extensions.instancedArrays = GL.getExtension("EXT_instanced_arrays")
-								  ?? GL.getExtension("ARB_instanced_arrays")
-								  ?? GL.getExtension("ANGLE_instanced_arrays");
-
-		extensions.textureCompression = GL.getExtension("ARB_texture_compression");
-
-		extensions.blend_minmax = GL.getExtension("EXT_blend_minmax");
-
-		// These though, we do need em
-		extensions.astc = GL.getExtension("KHR_texture_compression_astc_ldr")
-					   ?? GL.getExtension("OES_texture_compression_astc")
-					   ?? GL.getExtension("WEBGL_compressed_texture_astc");
-
-		extensions.s3tc = GL.getExtension("EXT_texture_compression_s3tc")
-					   ?? GL.getExtension("WEBGL_compressed_texture_s3tc")
-					   ?? GL.getExtension("MOZ_WEBGL_compressed_texture_s3tc")
-					   ?? GL.getExtension("WEBKIT_WEBGL_compressed_texture_s3tc");
-
-		extensions.s3tc_srgb = GL.getExtension("EXT_texture_compression_s3tc_srgb")
-		 				    ?? GL.getExtension("WEBGL_compressed_texture_s3tc_srgb")
-		 			   		?? GL.getExtension("MOZ_WEBGL_compressed_texture_s3tc_srgb")
-		 			   		?? GL.getExtension("WEBKIT_WEBGL_compressed_texture_s3tc_srgb");
-		
-		extensions.rgtc = GL.getExtension("ARB_texture_compression_rgtc")
-					   ?? GL.getExtension("EXT_texture_compression_rgtc");
-
-		extensions.bptc = GL.getExtension("ARB_texture_compression_bptc")
-					   ?? GL.getExtension("EXT_texture_compression_bptc");
-
-		extensions.etc1 = GL.getExtension("WEBGL_compressed_texture_etc1")
-					   ?? GL.getExtension("OES_compressed_ETC1_RGB8_texture");
-
-		extensions.etc2 = GL.getExtension("WEBGL_compressed_texture_etc");
-		#if (android && lime_opengles)
-		// Polyfill
-		extensions.etc2 ??= {
-			COMPRESSED_RGB8_ETC2: 37492,
-			COMPRESSED_RGBA8_ETC2_EAC: 37496
-		};
-		#end
-
-		extensions.shadowSamplers = GL.getExtension("EXT_shadow_samplers");
-
-		extensions.programBinary = GL.getExtension("ARB_get_program_binary")
-							    ?? GL.getExtension("OES_get_program_binary");
-
-		FoxRenderer.compressedTexturesSupported = 
-		  !(extensions.s3tc == null 
-		 && extensions.s3tc_srgb == null 
-		 && extensions.bptc == null 
-		 && extensions.astc == null
-		 && extensions.etc1 == null);
-
-		FoxLog.log('FoxRenderer', 'Texture Anisotropy ${extensions.anisotropic == null ?  "not" : "is"} supported.');
-
-		var extTxt = new StringBuf();
-		extTxt.add("Active Extensions: ");
-		for(extName in Reflect.fields(extensions)) {
-			var ext = Reflect.field(extensions, extName);
-			if(ext != null) extTxt.add('${Std.string(ext)}  ');
-		}
-		FoxLog.log("FoxRenderer", extTxt.toString());
+		FoxRenderer.renderContext = bgfx.getRendererName(bgfx.getRendererType()).toUpperCase();
+		FoxLog.log('FoxRenderer', 'Running on $renderContext');
 
 		// Initialize missing texture
-		MISSING_TEXTURE = FoxTexture.create(2, 2, "rgba", "UNSIGNED_SHORT_4_4_4_4");
+		MISSING_TEXTURE = FoxTexture.wrapGL(createTextureStorage(2, 2));
 		MISSING_TEXTURE.assetsKey = "Missing texture";
 		MISSING_TEXTURE.filter = FoxTextureFilter.NEAREST;
 		MISSING_TEXTURE.wrapMode = FoxWrapMode.REPEAT;
+		bgfx.updateTexture2D(MISSING_TEXTURE.glTexture.__textureID, 0, 0, 0, 0, 2, 2, bgfx.copy(TypedArray.UInt8Array([
+			0xFF, 0, 0xFF, 0xFF,   0, 0, 0, 0xFF,
+			0, 0, 0, 0xFF,   0xFF, 0, 0xFF, 0xFF
+		])));
 
-		// Upload some data
-		context.__bindGLTexture2D(MISSING_TEXTURE.glTexture.__textureID);
-
-		#if lime_webgl GL.texSubImage2DWEBGL #else GL.texSubImage2D #end (gl.TEXTURE_2D, 0, 0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4, 
-			// Uint8 takes 8 bits per element but our pixel only needs 4 bits, we use the a UInt16 array for two pairs of 4
-			// For an element, from left to right, F represents this format: RGBA
-			TypedArray.UInt16Array([0xF0FF, 0x000F, 0x000F, 0xF0FF])
-		);
-
-		BLACK_PIXEL = FoxTexture.wrapGL(FoxRenderer.createTextureStorage(1, 1, "r8"));
+		BLACK_PIXEL = FoxTexture.wrapGL(FoxRenderer.createTextureStorage(1, 1));
 		BLACK_PIXEL.filter = FoxTextureFilter.NEAREST;
+		bgfx.updateTexture2D(BLACK_PIXEL.glTexture.__textureID, 0, 0, 0, 0, 1, 1, bgfx.copy(TypedArray.UInt8Array([0, 0, 0, 0xFF])));
+
+		// Samplers of other types can't take the ones above
+		__emptyShadow = FoxTexture.wrapGL(createTextureStorage(1, 1, "DEPTH_COMPONENT16"));
+		__emptyShadow.compareMode = FoxDepthCompareMode.LESS_EQUAL;
+		__emptyCube = FoxTexture.wrapGL(createTextureCubemapStorage(1));
+
+		// For shaders that support instancing when they draw a single model
+		__noInstance = new FoxVertexMultiBuffer(1, 16);
+		for(i in 0...4) __noInstance.addRegion(4, 64, i * 16);
+		__noInstance.uploadFromTypedArray(TypedArray.Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1]));
 
 		MISSING_MATERIAL.name = "Missing material";
 		MISSING_MATERIAL.textures.set("bitmap", MISSING_TEXTURE);
 		
 		// Super bare minimum shader
-		final GLSL_VERSION = getGLSLVersion();
-		MISSING_SHADER = FoxShader.fromSources('#version $GLSL_VERSION
-		#if __VERSION__ >= 150
-		#define attribute in
-		#define varying out
-		#endif
+		MISSING_SHADER = FoxShader.fromSources('
 		attribute vec4 foxlite_Position;
 		attribute vec2 foxlite_TexCoord;
 
@@ -338,42 +240,23 @@ class FoxRenderer {
 		void main(void) {
 			foxlite_TexCoordv = foxlite_TexCoord*10.;
 			gl_Position = projection * view * model * vec4(foxlite_Position.xyz, 1.0);
-		}', '#version $GLSL_VERSION
-		#ifdef GL_ES
-		#ifdef GL_FRAGMENT_PRECISION_HIGH
-		precision highp float;
-		#else
-		precision mediump float;
-		#endif
-		#endif
-		#if __VERSION__ >= 150
-		#define varying in
-		out vec4 fragColor;
-		#else
-		#define fragColor gl_FragColor
-		#endif
+		}', '
 		uniform sampler2D bitmap;
 
 		varying vec2 foxlite_TexCoordv;
 
 		void main(void) {
-			fragColor = texture2D(bitmap, foxlite_TexCoordv);
+			gl_FragColor = texture2D(bitmap, foxlite_TexCoordv);
 		}');
 		MISSING_MATERIAL.shader = MISSING_SHADER;
 		FoxRenderer.initialized = true;
 		
 		if(!FlxG.signals.preStateSwitch.has(FoxCache.cleanup)) 
 			FlxG.signals.preStateSwitch.add(FoxCache.cleanup);
-
-		#if mac
-		if(!FlxG.signals.postStateSwitch.has(__clearVAO))
-			FlxG.signals.postStateSwitch.add(__clearVAO);
-		#end
 	}
 
 	/**
-		Gets and updates the `Context3D` that can be used to do most OpenGL operations.
-		This contains a `WebGLRenderContext`, meaning things can be limited
+		Gets and updates the `Context3D` that can be used to do most graphics operations, its `bgfx` field has the bgfx API.
 	**/
 	public inline static function getContext() {
 		context = openfl.Lib.current.stage.context3D;
@@ -387,19 +270,8 @@ class FoxRenderer {
 		return lime.app.Application.current.window;
 	}
 
-	public inline static function getGLVersion() {
-		return getWindow().context.version;
-	}
-
-	public inline static function getGLSLVersion():String {
-		final e = new EReg('\\d\\.\\d', 'i');
-		if(e.match(GL.getParameter(context.gl.SHADING_LANGUAGE_VERSION))) {
-			var version:Int = Std.int(Math.max(Math.round(Std.parseFloat(e.matched(0))*100), 100));
-			var es = FoxRenderer.renderContext == "WEBGL" || StringTools.endsWith(FoxRenderer.renderContext, 'ES') ? 'es' : '';
-			if(version == 100) return '100'; // fallback
-			return '$version $es';
-		}
-		return '100';
+	static inline function getBackend():BGFXContext3D {
+		return cast context.__backend;
 	}
 
 	/**
@@ -439,45 +311,35 @@ class FoxRenderer {
 		FoxRenderer.renderedInstances = 0;
 		FoxRenderer.__shader = null;
 		FoxRenderer.__target = null;
-		// Save previous index buffer (exclusively for FlxAnimate sprites)
-		var gl = context.gl;
-		FoxRenderer.__indexBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+		FoxRenderer.__view = -1;
+		FoxRenderer.__scissor = null;
+		context.bgfx.discard();
 	}
 
 	// Restore render pipeline state
 	public static function backToFlixel() {
 		onPostDraw.dispatch();
-		context.setRenderToBackBuffer();
-		
-		// Default blending
-		FoxRenderer.setBlendMode(context, FoxBlendMode.PREMULTIPLIED_ALPHA, true);
-		// No depth test (important!)
-		context.setDepthTest(false, cast 0);
-		context.setCulling(cast 3);
-		// Reset stencil
-		context.setStencilActions();
-		context.setStencilReferenceValue(0);
-		context.setScissorRectangle(null);
-		context.setColorMask(true, true, true, true);
 
-		var gl = context.gl;
-		// Reset target color buffers
-		GL.drawBuffers([gl.COLOR_ATTACHMENT0]);
-		// Restore buffers
-		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, FoxRenderer.__indexBuffer);
+		// OpenFL keeps its own state, it only has to know that its view, textures and uniforms aren't the last ones anymore
+		context.setRenderToBackBuffer();
+		resetOpenFL();
+		FoxRenderer.__view = -1;
 
 		FoxRenderer.mustRebuildDrawGroups = false;
 	}
 
-	public static function __clearVAO() {
-		if(__shader != null) for(i in 0...GL.getParameter(context.gl.MAX_VERTEX_ATTRIBS)) GL.disableVertexAttribArray(i);
+	static function resetOpenFL() {
+		var backend = getBackend();
+		BGFXUniformCache.reset();
+		backend.setTextures.resize(0);
+		backend.__submitProgramUniforms();
 	}
 
 	/**
 		Schedules a task to be performed when `onPreDraw` is dispatched, the
 		task is removed once it finished executing.
 
-		This can be called from threads to sync GL stuff
+		This can be called from threads to sync graphics stuff
 	**/
 	public inline static function runTaskAtNextDraw(task:()->Void) {
 		mutex.acquire();
@@ -485,25 +347,70 @@ class FoxRenderer {
 		mutex.release();
 	}
 
-	public static function getDepthCompareModeGL(compareMode:FoxDepthCompareMode):Int {
-		var gl = context.gl;
+	static function getDepthTestState(compareMode:FoxDepthCompareMode):Int64 {
+		var bgfx = context.bgfx;
 		return switch(compareMode) {
-			case FoxDepthCompareMode.NEVER: gl.NEVER;
-			case FoxDepthCompareMode.LESS: gl.LESS;
-			case FoxDepthCompareMode.EQUAL: gl.EQUAL;
-			case FoxDepthCompareMode.LESS_EQUAL: gl.LEQUAL;
-			case FoxDepthCompareMode.GREATER: gl.GREATER;
-			case FoxDepthCompareMode.NOT_EQUAL: gl.NOTEQUAL;
-			case FoxDepthCompareMode.GREATER_EQUAL: gl.GEQUAL;
-			default: gl.ALWAYS;
+			case FoxDepthCompareMode.NEVER: bgfx.STATE_DEPTH_TEST_NEVER;
+			case FoxDepthCompareMode.LESS: bgfx.STATE_DEPTH_TEST_LESS;
+			case FoxDepthCompareMode.EQUAL: bgfx.STATE_DEPTH_TEST_EQUAL;
+			case FoxDepthCompareMode.LESS_EQUAL: bgfx.STATE_DEPTH_TEST_LEQUAL;
+			case FoxDepthCompareMode.GREATER: bgfx.STATE_DEPTH_TEST_GREATER;
+			case FoxDepthCompareMode.NOT_EQUAL: bgfx.STATE_DEPTH_TEST_NOTEQUAL;
+			case FoxDepthCompareMode.GREATER_EQUAL: bgfx.STATE_DEPTH_TEST_GEQUAL;
+			default: bgfx.STATE_DEPTH_TEST_ALWAYS;
 		}
 	}
 
+	static function newView(framebuffer:BGFXFrameBuffer, x:Int, y:Int, width:Int, height:Int):Int {
+		var bgfx = context.bgfx;
+		var id = getBackend().__getFreeViewID();
+		bgfx.setViewMode(id, BGFXViewMode.SEQUENTIAL);
+		bgfx.setViewFrameBuffer(id, framebuffer);
+		bgfx.setViewRect(id, x, y, width, height);
+		bgfx.setViewScissor(id, 0, 0, 0, 0);
+		bgfx.setViewClear(id, 0, 0, 1, 0);
+		return id;
+	}
+
+	public static function __readTexture(texture:TextureBase, x:Int, y:Int, width:Int, height:Int, output:UInt8Array) {
+		var bgfx = context.bgfx;
+		var copy = bgfx.createTexture2D(width, height, false, 1, texture.__format, bgfx.TEXTURE_BLIT_DST | bgfx.TEXTURE_READ_BACK);
+		bgfx.blit(newView(null, 0, 0, width, height), {handle: copy}, {handle: texture.__textureID, x: x, y: y, width: width, height: height});
+		bgfx.readTexture({handle: copy}, output);
+		for(i in 0...3) getBackend().__flushFrame(); // It's ready two frames later
+		bgfx.destroyTexture(copy);
+		FoxRenderer.__view = -1;
+	}
+
+	/**
+		Generates the mipmaps of a texture from its first level.
+
+		Textures made with `FoxTexture.create()` don't need it, as they do it on their own after something is rendered to them.
+	**/
 	public static function generateMipmap(context:Context3D, texture:FoxTexture) {
-		var gl = context.gl;
 		var glTex = texture.glTexture;
-		gl.bindTexture(glTex.__textureTarget, glTex.__textureID);
-		gl.generateMipmap(glTex.__textureTarget);
+		if(glTex?.__textureID == null || texture.__mipsOf == glTex.__textureID) return;
+
+		var bgfx = context.bgfx;
+		var format:Int = glTex.__format;
+		texture.__mipsOf = glTex.__textureID;
+		if(Std.isOfType(glTex, CubeTexture) || !hasFormat(format, bgfx.CAPS_FORMAT_TEXTURE_MIP_AUTOGEN | bgfx.CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) {
+			FoxLog.warning('FoxRenderer', 'Mipmaps can\'t be generated for ${texture.assetsKey ?? "this texture"}, its format or type doesn\'t support it.');
+			return;
+		}
+
+		// bgfx makes the mipmaps of a render target once a view is done with it
+		var width = glTex.__width, height = glTex.__height;
+		var mipped = bgfx.createTexture2D(width, height, true, 1, format, bgfx.TEXTURE_RT | bgfx.TEXTURE_BLIT_DST);
+		var framebuffer = bgfx.createFrameBufferFromTextures([mipped], false);
+		bgfx.blit(newView(null, 0, 0, width, height), {handle: mipped}, {handle: glTex.__textureID});
+		bgfx.touch(newView(framebuffer, 0, 0, width, height));
+		bgfx.destroyFrameBuffer(framebuffer);
+		bgfx.destroyTexture(glTex.__textureID);
+
+		glTex.__textureID = mipped;
+		texture.__mipsOf = mipped;
+		FoxRenderer.__view = -1;
 	}
 
 	/**
@@ -512,376 +419,239 @@ class FoxRenderer {
 		@param side If the target is a `FoxFramebufferCubemap`, you can specify which side of the cube to use
 	**/
 	public static function setTarget(?target:FoxFramebuffer, side:FoxCubemapSide=5) {
-		var context = FoxRenderer.context;
-		var gl = context.gl;
-		
 		FoxRenderer.__target = target;
-		if(target == null) {
-			gl.bindFramebuffer(gl.FRAMEBUFFER, null); // Use back buffer
-			FoxRenderer.stateSwitches += 1;
-			return;
-		}
-		
-		// Keep stuff updated for openfl context
-		context.__state.renderToTexture = target.glTexture;
-		context.__state.renderToTextureDepthStencil = target.hasDepth;
-		
-		context.__flushGLFramebuffer();
-		if(target.isCubemap()) {
-			var cubeSide = getGLCubemapSide(side);
-			var attachment:Int = target.hasDepth && target.hasStencil ? gl.DEPTH_STENCIL_ATTACHMENT : (
-				target.hasDepth ? gl.DEPTH_ATTACHMENT : (target.hasStencil ? gl.STENCIL_ATTACHMENT : -1)
-			);
-			if(attachment != -1) gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, cubeSide, cast target.depthBuffer?.glTexture?.__textureID, 0);
-			
-			for(i=>colorAttachment in target.drawBuffers)
-				gl.framebufferTexture2D(gl.FRAMEBUFFER, colorAttachment, cubeSide, cast target.colorBuffers[i]?.glTexture?.__textureID, 0);
-		}
-		GL.drawBuffers(target.drawBuffers);
+		FoxRenderer.__targetSide = target != null && target.isCubemap() ? side : 0;
+		FoxRenderer.__view = -1;
+		setViewport(0, 0);
 		FoxRenderer.stateSwitches += 1;
 	}
 
+	static function getTargetFramebuffer():BGFXFrameBuffer {
+		if(__target != null) return __target.__getHandle(__targetSide);
+		return context.__state.__primaryBGFXFramebuffer; // Back buffer
+	}
+
+	static inline function getTargetWidth():Int {
+		return __target != null ? __target.width : getBackend().__scaledBackBufferWidth;
+	}
+
+	static inline function getTargetHeight():Int {
+		return __target != null ? __target.height : getBackend().__scaledBackBufferHeight;
+	}
+
+	/**
+		Sets the region of the target to draw in, starting from its bottom left. If there's no size, it uses all of the target
+	**/
+	public static function setViewport(x:Int, y:Int, width:Int=0, height:Int=0) {
+		if(width <= 0) width = getTargetWidth();
+		if(height <= 0) height = getTargetHeight();
+		if(__view != -1 && __viewport.x == x && __viewport.y == y && __viewport.width == width && __viewport.height == height) return;
+		__viewport.setTo(x, y, width, height);
+		__view = -1;
+	}
+
+	/**
+		Clears the target, `mask` has a bit for color (1), depth (2) and stencil (4)
+	**/
+	public static function clear(red:Float=0, green:Float=0, blue:Float=0, alpha:Float=1, depth:Float=1, stencil:Int=0, mask:Int=7) {
+		var framebuffer = getTargetFramebuffer();
+		if(framebuffer == null) return;
+		if(__target != null && __target.isOpaque()) alpha = 1;
+		inline function byte(v:Float):Int return Std.int(Math.max(0, Math.min(1, v)) * 255 + 0.5);
+
+		var bgfx = context.bgfx;
+		var flags = 0;
+		if(mask & 1 != 0) flags |= bgfx.CLEAR_COLOR;
+		if(mask & 2 != 0) flags |= bgfx.CLEAR_DEPTH;
+		if(mask & 4 != 0) flags |= bgfx.CLEAR_STENCIL;
+
+		// Clears happen before the draws of a view
+		setViewport(0, 0);
+		__view = newView(framebuffer, 0, 0, getTargetWidth(), getTargetHeight());
+		__viewFrame = context.__frameId;
+		bgfx.setViewClear(__view, flags, (byte(red) << 24) | (byte(green) << 16) | (byte(blue) << 8) | byte(alpha), depth, stencil);
+		bgfx.touch(__view);
+	}
+
 	public static function clearDepthStencil() {
-		GL.depthMask(true);
-		GL.stencilMask(0xFF);
-		GL.clear(context.gl.DEPTH_BUFFER_BIT | context.gl.STENCIL_BUFFER_BIT);
+		clear(0, 0, 0, 0, 1, 0, 6);
 	}
 
 	public inline static function useShader(shader:FoxShader) {
 		if(FoxRenderer.__shader != shader) {
-
-			// Compile shaders
 			if(shader.__needsCompiling) shader.compile();
-			if(shader?.shadow?.__needsCompiling == true) shader.shadow.compile();
-
-			GL.useProgram(shader.program?.glProgram);
-			FoxRenderer.__shader = FoxRenderer.frameCount == 0 ? null : shader; // Fix uniforms not updating before the renderer starts
+			FoxRenderer.__shader = shader;
 		}
 	}
 
 	/**
-		Binds a texture to a sampler texture unit in the current render state.
-
-		In reality, a cut-down version of this method is used to set textures to uniforms,
-		but this is here if you need it.
-
-		@param sampler The sampler texture unit
-		@param texture A FoxTexture
+		Binds the textures of a shader for the next draw
 	**/
-	public static function useTexture(sampler:Int, texture:FoxTexture) {
-		var gl = context.gl;
-		var glTexture = texture.glTexture;
-		
-		GL.activeTexture(gl.TEXTURE0 + sampler);
-		GL.bindTexture(glTexture.__textureTarget, glTexture.__textureID);
-
-		if(texture.__paramsNeedUpdate) {
-			FoxRenderer.setTextureParameters(texture);
-			texture.__paramsNeedUpdate = false;
-		}
-	}
-
-	public static function activeTextures(context:Context3D, textureInput:Map<String, foxlite.FoxShader.FoxShaderTextureInput>):Int {
-		// Submit textures to GPU
-		var sampler:Int = 0;
-		for(t in textureInput) {
-			var tex = t.value;
+	static function bindTextures(shader:FoxShader) {
+		var bgfx = context.bgfx;
+		for(sampler in shader.program.samplers) {
+			var input = shader.textureInput.get(sampler.name);
+			var tex = input?.value;
 			
 			// Missing texture check
-			if(tex?.glTexture == null) tex = FoxRenderer.MISSING_TEXTURE;
+			if(tex?.glTexture?.__textureID == null) tex = switch(sampler.type) {
+				case "sampler2DShadow": __emptyShadow;
+				case "samplerCube": __emptyCube;
+				default: input == null ? BLACK_PIXEL : MISSING_TEXTURE;
+			}
 
-			useTexture(sampler, tex);
-			GL.uniform1i(cast t.location, sampler);
-			sampler += 1;
+			if(tex.mipFilter != FoxMipFilter.MIPNONE) generateMipmap(context, tex);
+			if(tex.__paramsNeedUpdate) FoxRenderer.setTextureParameters(tex);
+			bgfx.setTexture(sampler.slot, getUniform(sampler.register, BGFXUniformType.SAMPLER).handle, tex.glTexture.__textureID, tex.__samplerFlags);
+			FoxRenderer.stateSwitches += 1;
 		}
-		FoxRenderer.stateSwitches += sampler;
-		return sampler;
 	}
 
 	/**
-		Sets the bound texture parameters, this also sets anisotropy if specified.
-
-		__Note:__ This will not generate mipmaps on its own, instead call `texture.generateMipmaps()` if
-		you are going to use mipmap filtering
+		Gets a bgfx uniform by its name in the shader
 	**/
-	// from OpenFL, but better.
-	public static function setTextureParameters(texture:FoxTexture) {
-		var gl = context.gl;
-		var target = texture.glTexture.__textureTarget;
-		var wrapModeS = 0, wrapModeT = 0;
+	public static function getUniform(name:String, type:BGFXUniformType, size:Int=1):FoxUniformHandle {
+		var uniform = __uniforms.get(name);
+		if(uniform == null) {
+			uniform = {handle: context.bgfx.createUniform(name, type, size), size: size, owner: null, frame: -1};
+			__uniforms.set(name, uniform);
+		}
+		else if(size > uniform.size) {
+			// It's the same handle, but now it has more space
+			uniform.handle = context.bgfx.createUniform(name, type, size);
+			uniform.size = size;
+			uniform.owner = null;
+		}
+		return uniform;
+	}
 
-		switch(texture.wrapMode) {
-			case FoxWrapMode.CLAMP: {
-				wrapModeS = gl.CLAMP_TO_EDGE;
-				wrapModeT = gl.CLAMP_TO_EDGE;
-			};
-			case FoxWrapMode.CLAMP_U_REPEAT_V: {
-				wrapModeS = gl.CLAMP_TO_EDGE;
-				wrapModeT = gl.REPEAT;
-			};
-			case FoxWrapMode.REPEAT: {
-				wrapModeS = gl.REPEAT;
-				wrapModeT = gl.REPEAT;
-			};
-			case FoxWrapMode.REPEAT_U_CLAMP_V: {
-				wrapModeS = gl.REPEAT;
-				wrapModeT = gl.CLAMP_TO_EDGE;
-			};
-			case FoxWrapMode.MIRROR: {
-				wrapModeS = 0x8370; // GL_MIRRORED_REPEAT
-				wrapModeT = 0x8370; // GL_MIRRORED_REPEAT
-			};
-			case FoxWrapMode.MIRROR_U_CLAMP_V: {
-				wrapModeS = 0x8370; // GL_MIRRORED_REPEAT
-				wrapModeT = gl.CLAMP_TO_EDGE;
-			};
-			case FoxWrapMode.CLAMP_U_MIRROR_V: {
-				wrapModeS = gl.CLAMP_TO_EDGE;
-				wrapModeT = 0x8370; // GL_MIRRORED_REPEAT
-			};
-			case FoxWrapMode.MIRROR_U_REPEAT_V: {
-				wrapModeS = 0x8370; // GL_MIRRORED_REPEAT
-				wrapModeT = gl.REPEAT;
-			};
-			case FoxWrapMode.REPEAT_U_MIRROR_V: {
-				wrapModeS = gl.REPEAT;
-				wrapModeT = 0x8370; // GL_MIRRORED_REPEAT
-			};
+	/**
+		Updates the sampler flags of a texture from its parameters
+	**/
+	public static function setTextureParameters(texture:FoxTexture) {
+		var bgfx = context.bgfx;
+		var flags = switch(texture.wrapMode) {
+			case FoxWrapMode.CLAMP: bgfx.SAMPLER_U_CLAMP | bgfx.SAMPLER_V_CLAMP;
+			case FoxWrapMode.CLAMP_U_REPEAT_V: bgfx.SAMPLER_U_CLAMP;
+			case FoxWrapMode.REPEAT: 0;
+			case FoxWrapMode.REPEAT_U_CLAMP_V: bgfx.SAMPLER_V_CLAMP;
+			case FoxWrapMode.MIRROR: bgfx.SAMPLER_U_MIRROR | bgfx.SAMPLER_V_MIRROR;
+			case FoxWrapMode.MIRROR_U_CLAMP_V: bgfx.SAMPLER_U_MIRROR | bgfx.SAMPLER_V_CLAMP;
+			case FoxWrapMode.CLAMP_U_MIRROR_V: bgfx.SAMPLER_U_CLAMP | bgfx.SAMPLER_V_MIRROR;
+			case FoxWrapMode.MIRROR_U_REPEAT_V: bgfx.SAMPLER_U_MIRROR;
+			case FoxWrapMode.REPEAT_U_MIRROR_V: bgfx.SAMPLER_V_MIRROR;
 			default: throw "wrap bad enum";
 		}
 
-		var magFilter = 0, minFilter = 0;
+		// The anisotropy level is global in bgfx
+		flags |= switch(texture.filter) {
+			case FoxTextureFilter.NEAREST: bgfx.SAMPLER_MIN_POINT | bgfx.SAMPLER_MAG_POINT;
+			case FoxTextureFilter.LINEAR: 0;
+			default: bgfx.SAMPLER_MIN_ANISOTROPIC | bgfx.SAMPLER_MAG_ANISOTROPIC;
+		}
+		if(texture.mipFilter != FoxMipFilter.MIPLINEAR) flags |= bgfx.SAMPLER_MIP_POINT;
 
-		switch(texture.filter) {
-			case FoxTextureFilter.NEAREST:
-				magFilter = gl.NEAREST;
-			default:
-				magFilter = gl.LINEAR;
+		if(texture.compareMode != null) flags |= switch(texture.compareMode) { // Hardware comparison params
+			case FoxDepthCompareMode.NEVER: bgfx.SAMPLER_COMPARE_NEVER;
+			case FoxDepthCompareMode.LESS: bgfx.SAMPLER_COMPARE_LESS;
+			case FoxDepthCompareMode.EQUAL: bgfx.SAMPLER_COMPARE_EQUAL;
+			case FoxDepthCompareMode.LESS_EQUAL: bgfx.SAMPLER_COMPARE_LEQUAL;
+			case FoxDepthCompareMode.GREATER: bgfx.SAMPLER_COMPARE_GREATER;
+			case FoxDepthCompareMode.NOT_EQUAL: bgfx.SAMPLER_COMPARE_NOTEQUAL;
+			case FoxDepthCompareMode.GREATER_EQUAL: bgfx.SAMPLER_COMPARE_GEQUAL;
+			default: bgfx.SAMPLER_COMPARE_ALWAYS;
 		}
 
-		switch(texture.mipFilter) {
-			case FoxMipFilter.MIPLINEAR:
-				minFilter = texture.filter == FoxTextureFilter.NEAREST ? gl.NEAREST_MIPMAP_LINEAR : gl.LINEAR_MIPMAP_LINEAR;
-			case FoxMipFilter.MIPNEAREST:
-				minFilter = texture.filter == FoxTextureFilter.NEAREST ? gl.NEAREST_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_NEAREST;
-			case FoxMipFilter.MIPNONE:
-				minFilter = texture.filter == FoxTextureFilter.NEAREST ? gl.NEAREST : gl.LINEAR;
-			default:
-				throw "mipfiter bad enum";
-		}
-
-		gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, minFilter);
-		gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, magFilter);
-		gl.texParameteri(target, gl.TEXTURE_WRAP_S, wrapModeS);
-		gl.texParameteri(target, gl.TEXTURE_WRAP_T, wrapModeT);
-
-		if(texture.compareMode != null) { // Hardware comparison params
-			GL.texParameteri(gl.TEXTURE_2D, 0x884C, 0x884E); // GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE
-			GL.texParameteri(gl.TEXTURE_2D, 0x884D, getDepthCompareModeGL(texture.compareMode));  // GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL
-		}
-
-		var aniso:Float = switch(texture.filter) {
-			case FoxTextureFilter.ANISOTROPIC2X: 2;
-			case FoxTextureFilter.ANISOTROPIC4X: 4;
-			case FoxTextureFilter.ANISOTROPIC8X: 8;
-			case FoxTextureFilter.ANISOTROPIC16X: 16;
-			default: 1;
-		}
-		if(extensions.anisotropic != null) {
-			if(aniso > maxAnisotropy) aniso = maxAnisotropy;
-			gl.texParameterf(target, extensions.anisotropic.TEXTURE_MAX_ANISOTROPY_EXT, aniso);
-		}
-
-		if(texture.mipFilter != FoxMipFilter.MIPNONE) gl.generateMipmap(target);
+		texture.__samplerFlags = flags;
+		texture.__paramsNeedUpdate = false;
 	}
 
 	/**
-		Prepares a material for the render state.
-
-		@return The next sampler index available for a texture, useful if you want to add more textures 
-		to the render state afterwards.
+		Prepares a material for the next draws.
 	**/
-	public static function useMaterial(context:Context3D, material:FoxMaterial):Int {
-		var shader = material.shader ?? FoxRenderer.MISSING_SHADER;
-		var gl = context.gl;
+	public static function useMaterial(context:Context3D, material:FoxMaterial, ?shader:FoxShader) {
+		shader ??= material.shader ?? FoxRenderer.MISSING_SHADER;
+		var bgfx = context.bgfx;
 		
 		FoxRenderer.useShader(shader);
-	
-		// Material data
-		context.setCulling(cast material.culling);
 
-		// Fun fact: OpenFL devs chose gl.depthMask() instead of gl.enable(depth)
-		// this messes up transluscent blending...
-		// instead of material.depthTest, use material.depthWrite
-		context.setDepthTest(material.depthWrite, cast material.depthFunc);
-		
-		if(material.colorWrite) 
-			context.setColorMask(true, true, true, true);
-		else
-			context.setColorMask(false, false, false, false);
-	
-		// Helper
-		FoxRenderer.setBlendMode(context, material.blendMode);
-
-		// Stencil test
-		var stencil = material.stencil;
-		var hasStencil = stencil != null;
-		if(FoxRenderer.__stencilTest != hasStencil) {
-			if(hasStencil) gl.enable(gl.STENCIL_TEST);
-			else gl.disable(gl.STENCIL_TEST);
-			FoxRenderer.__stencilTest = hasStencil;
-			FoxRenderer.stateSwitches += 1;
+		__state = getBlendState(material.blendMode);
+		if(material.colorWrite) {
+			__state |= bgfx.STATE_WRITE_RGB;
+			if(__target == null || !__target.isOpaque()) __state |= bgfx.STATE_WRITE_A;
 		}
+		if(material.depthTest) {
+			__state |= getDepthTestState(material.depthFunc);
+			if(material.depthWrite) __state |= bgfx.STATE_WRITE_Z;
+		}
+		__culling = material.culling;
+		useMaterialState(material, shader);
+	}
+
+	public static function useMaterialForShadow(context:Context3D, material:FoxMaterial, ?shader:FoxShader) {
+		shader ??= material.shader?.shadow ?? FoxRenderer.MISSING_SHADER.shadow;
+		var bgfx = context.bgfx;
+		
+		FoxRenderer.useShader(shader);
+
+		// TODO: Enable color for colored shadows
+		__state = bgfx.STATE_WRITE_Z | bgfx.STATE_DEPTH_TEST_LESS;
+		__culling = material.shadowCulling; // Preferrably FRONT
+		useMaterialState(material, shader);
+	}
+
+	static function useMaterialState(material:FoxMaterial, shader:FoxShader) {
+		var bgfx = context.bgfx;
+
+		// Triangles are upside down in the APIs where the first row of a framebuffer is the top one, check FoxShaderTranslator
+		var isFlipped = !bgfx.getCaps().originBottomLeft;
+		__state |= switch(__culling) {
+			case FoxTriangleFace.BACK: isFlipped ? bgfx.STATE_CULL_CCW : bgfx.STATE_CULL_CW;
+			case FoxTriangleFace.FRONT: isFlipped ? bgfx.STATE_CULL_CW : bgfx.STATE_CULL_CCW;
+			default: Int64.make(0, 0);
+		}
+
+		renderMode = debugWireframe > 0.0 ? LINES : material.renderMode;
+		__state |= switch(renderMode) {
+			case LINES: bgfx.STATE_PT_LINES;
+			case LINE_STRIP: bgfx.STATE_PT_LINESTRIP;
+			default: Int64.make(0, 0);
+		}
+
+		setStencil(material.stencil, isFlipped);
 
 		// Uniforms
 		material.pushShaderUniforms(shader);
-
-		// Submit data to GPU
-		var sampler = FoxRenderer.activeTextures(context, shader.textureInput);
-
-		// __flushGL(): applies context state to gl 
-		//context.__flushGLProgram();
-		//context.__flushGLFramebuffer(); 
-		
-		if(hasStencil) {
-			// This many casts are temporary until a more robust stencil system is implemented
-			context.setStencilActions(cast stencil.triangleFace, cast stencil.compareMode, cast stencil.actionOnBothPass, cast stencil.actionOnDepthFail, cast stencil.actionOnFail);
-			context.setStencilReferenceValue(stencil.value, stencil.readMask, stencil.writeMask);
-			context.__flushGLStencil();
-		}
-		//context.__flushGLViewport();
-
-		//context.__flushGLBlend(); handled by setBlendMode() now
-		context.__flushGLColor();
-		context.__flushGLCulling(); 
-		context.__flushGLDepth();
-		//context.__flushGLScissor();
-		//
-		//context.__flushGLTextures(); // This reallocates sampler states internally and activates/binds texture units
-
-		// Actual depth test here
-		if(FoxRenderer.__depthTest != material.depthTest) {
-			FoxRenderer.__depthTest = material.depthTest;
-
-			if(FoxRenderer.__depthTest) gl.enable(gl.DEPTH_TEST);
-			else gl.disable(gl.DEPTH_TEST);
-
-			FoxRenderer.stateSwitches += 1;
-		}
-
-		// Render mode
-		if(debugWireframe <= 0.0) {
-			FoxRenderer.renderMode = material.renderMode;
-			if(material.renderMode == gl.LINES || material.renderMode == gl.LINE_STRIP) gl.lineWidth(material.lineWidth);
-		}
-		else {
-			gl.lineWidth(debugWireframe);
-			FoxRenderer.renderMode = gl.LINES;
-		}
-
 		FoxRenderer.stateSwitches += 1;
-		return sampler;
 	}
 
-	public static function useMaterialForShadow(context:Context3D, material:FoxMaterial):Int {
-		var shader = material.shader?.shadow ?? FoxRenderer.MISSING_SHADER.shadow;
-		var gl = context.gl;
-		
-		FoxRenderer.useShader(shader);
-	
-		// Material data
-		context.setCulling(cast material.shadowCulling); // Preferrably FRONT
-		context.setDepthTest(true, cast 4); // always LESS
-		FoxRenderer.setBlendMode(context, FoxBlendMode.NONE);
+	static function setStencil(stencil:FoxStencilAction, isFlipped:Bool) {
+		var bgfx = context.bgfx;
+		__stencilFront = __stencilBack = bgfx.STENCIL_NONE;
+		if(stencil == null) return;
 
-		// TODO: Enable this for colored shadows
-		context.setColorMask(false, false, false, false);	
-		context.__flushGLColor();
-		
-		// Stencil test
-		var stencil = material.stencil;
-		var hasStencil = stencil != null;
-		if(FoxRenderer.__stencilTest != hasStencil) {
-			if(hasStencil) gl.enable(gl.STENCIL_TEST);
-			else gl.disable(gl.STENCIL_TEST);
-			FoxRenderer.__stencilTest = hasStencil;
-			FoxRenderer.stateSwitches += 1;
-		}
-		
-		material.pushShaderUniforms(shader);
+		// shortcut: bgfx has no write mask, only an empty one is supported by not changing the values. Needs a bgfx change for others.
+		var canWrite = stencil.writeMask != 0;
+		var backend = getBackend();
+		var value = backend.__getStencilCompareMode(cast stencil.compareMode)
+			| bgfx.stencilFuncRef(stencil.value)
+			| bgfx.stencilFuncRmask(stencil.readMask)
+			| backend.__getBGFXStencilOpFailS(canWrite ? cast stencil.actionOnFail : KEEP)
+			| backend.__getBGFXStencilOpFailZ(canWrite ? cast stencil.actionOnDepthFail : KEEP)
+			| backend.__getBGFXStencilOpPassZ(canWrite ? cast stencil.actionOnBothPass : KEEP);
 
-		var sampler = FoxRenderer.activeTextures(context, shader.textureInput);
-
-		if(!FoxRenderer.__depthTest) {
-			gl.enable(gl.DEPTH_TEST);
-			FoxRenderer.__depthTest = true;
-			FoxRenderer.stateSwitches += 1;
-		}
-
-		// Render mode
-		if(debugWireframe <= 0.0) {
-			FoxRenderer.renderMode = material.renderMode;
-			if(material.renderMode == gl.LINES || material.renderMode == gl.LINE_STRIP) gl.lineWidth(material.lineWidth);
-		}
-		else {
-			gl.lineWidth(debugWireframe);
-			FoxRenderer.renderMode = gl.LINES;
-		}
-
-		if(hasStencil) {
-			context.setStencilActions(cast stencil.triangleFace, cast stencil.compareMode, cast stencil.actionOnBothPass, cast stencil.actionOnDepthFail, cast stencil.actionOnFail);
-			context.setStencilReferenceValue(stencil.value, stencil.readMask, stencil.writeMask);
-			context.__flushGLStencil();
-		}
-		context.__flushGLCulling(); 
-		context.__flushGLDepth();
-		//context.__flushGLTextures();
-
-		FoxRenderer.stateSwitches += 1;
-		return sampler;
+		var isBoth = stencil.triangleFace == FoxTriangleFace.FRONT_AND_BACK;
+		var ignored = bgfx.STENCIL_TEST_ALWAYS | bgfx.STENCIL_OP_FAIL_S_KEEP | bgfx.STENCIL_OP_FAIL_Z_KEEP | bgfx.STENCIL_OP_PASS_Z_KEEP;
+		var isFront = (stencil.triangleFace == FoxTriangleFace.FRONT) != isFlipped;
+		__stencilFront = isBoth || isFront ? value : ignored;
+		__stencilBack = isBoth ? bgfx.STENCIL_NONE : (isFront ? ignored : value);
 	}
 
 	/**
 		Renders a mesh, simple as that! Render pipeline must be set up for this.
 	**/
 	public static function drawMesh(context:Context3D, mesh:FoxMesh, shader:FoxShader, lod:Int=0) {
-		final buffers = mesh.getLod(lod);
-		if(buffers == null) return;
-		final indexBuffer = buffers[FoxVertexBufferType.INDICES];
-		var elements = indexBuffer?.count ?? 0;
-		if(elements == 0) return;
-		var gl = context.gl;
-		var attrib = shader.attribIdx;
-
-		// Attributes
-		FoxRenderer.setAttributePointerAt(attrib.position, buffers[FoxVertexBufferType.VERTICES]);
-		if(attrib.texCoord != -1) 
-			FoxRenderer.setAttributePointerAt(attrib.texCoord, buffers[FoxVertexBufferType.UVS]);
-
-		if(attrib.normal != -1) {
-			FoxRenderer.setAttributePointerAt(attrib.normal, buffers[FoxVertexBufferType.NORMALS]);
-			FoxRenderer.setAttributePointerAt(attrib.tangent, buffers[FoxVertexBufferType.TANGENTS]);
-		}
-
-		if(attrib.tangent != -1)
-			FoxRenderer.setAttributePointerAt(attrib.tangent, buffers[FoxVertexBufferType.TANGENTS]);
-
-		if(attrib.color != -1)
-			FoxRenderer.setAttributePointerAt(attrib.color, buffers[FoxVertexBufferType.COLORS]);
-
-		if(attrib.boneWeight != -1)
-			FoxRenderer.setAttributePointerAt(attrib.boneWeight, buffers[FoxVertexBufferType.WEIGHTS]);
-
-		if(attrib.boneIndex != -1)
-			FoxRenderer.setAttributePointerAt(attrib.boneIndex, buffers[FoxVertexBufferType.BONE_INDICES]);
-
-		// Draw things the OpenGL way
-		@:privateAccess // Shut up haxe everything is okay
-		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer.id);
-		gl.drawElements(FoxRenderer.renderMode, elements, indexBuffer.type, 0);
-		
-		FoxRenderer.drawCalls += 1;
-		FoxRenderer.verticesDrawn += elements;
+		draw(mesh.getLod(lod), shader, 1, __noInstance.getHandle());
 	}
 
 	/**
@@ -889,126 +659,101 @@ class FoxRenderer {
 
 		__Note:__ For this, you need to supply extra data for each individual transform,
 		aswell as using an instancing-compatible shader.
-
-		__Note 2:__ Instancing operations only works in OpenGL 3.0+
 	**/
 	public static function drawMeshInstanced(context:Context3D, mesh:FoxMesh, shader:FoxShader, count:Int, instanceData:FoxInstanceData, lod:Int=0) {
-		final buffers = mesh.getLod(lod);
-		if(buffers == null) return;
-		final indexBuffer = buffers[FoxVertexBufferType.INDICES];
-		var elements = indexBuffer?.count ?? 0;
-		if(elements == 0) return;
-		var gl = context.gl;
-		var attrib = shader.attribIdx;
-
-		// Attributes
-		FoxRenderer.setAttributePointerAt(attrib.position, buffers[FoxVertexBufferType.VERTICES]);
-		if(attrib.texCoord != -1) 
-			FoxRenderer.setAttributePointerAt(attrib.texCoord, buffers[FoxVertexBufferType.UVS]);
-
-		if(attrib.normal != -1) {
-			FoxRenderer.setAttributePointerAt(attrib.normal, buffers[FoxVertexBufferType.NORMALS]);
-			FoxRenderer.setAttributePointerAt(attrib.tangent, buffers[FoxVertexBufferType.TANGENTS]);
-		}
-
-		if(attrib.color != -1)
-			FoxRenderer.setAttributePointerAt(attrib.color, buffers[FoxVertexBufferType.COLORS]);
-
-		if(attrib.boneWeight != -1)
-			FoxRenderer.setAttributePointerAt(attrib.boneWeight, buffers[FoxVertexBufferType.WEIGHTS]);
-
-		if(attrib.boneIndex != -1)
-			FoxRenderer.setAttributePointerAt(attrib.boneIndex, buffers[FoxVertexBufferType.BONE_INDICES]);
-
-		// Instance data
-		var ID = attrib.instanceData;
-
-		if(ID != -1) {
-			FoxRenderer.setAttributePointerMultiAt(ID, instanceData.data, 4);
-			for(i in 0...4) GL.vertexAttribDivisor(ID+i, 1);
-		}
-
-		// Draw things the OpenGL way
-		@:privateAccess // Shut up haxe everything is okay
-		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer.id);
-		GL.drawElementsInstanced(FoxRenderer.renderMode, elements, indexBuffer.type, 0, count);
-		
-		// Restore state, else everything will be void
-		
-		if(ID != -1) {
-			FoxRenderer.setAttributePointerMultiAt(ID, null, 4);
-			for(i in 0...4) GL.vertexAttribDivisor(ID+i, 0);
-		}
-
-		FoxRenderer.drawCalls += 1;
-		FoxRenderer.verticesDrawn += elements*count;
+		if(count <= 0 || !draw(mesh.getLod(lod), shader, count, instanceData.data.getHandle())) return;
 		FoxRenderer.renderedInstances += count;
 	}
 
-	public static function setBlendMode(context:Context3D, blendMode:Int, force:Bool=false) {
-		if(blendMode != FoxRenderer.__blendMode || force) {
-			var gl = context.gl;
+	static function draw(buffers:Array<FoxVertexBuffer>, shader:FoxShader, count:Int, instances:BGFXDynamicVertexBuffer):Bool {
+		if(buffers == null || __culling == FoxTriangleFace.FRONT_AND_BACK) return false;
+		FoxRenderer.useShader(shader);
+		var program = shader.program;
+		if(program == null) return false; // It has errors
 
-			if(blendMode == 0) gl.disable(gl.BLEND);
-			else {
-				gl.enable(gl.BLEND);
+		var indexBuffer:FoxIndexBuffer = cast buffers[FoxVertexBufferType.INDICES];
+		var elements = indexBuffer?.count ?? 0;
+		if(elements == 0) return false;
+		var indices = indexBuffer.getHandle();
+		var vertices = FoxMeshBuffer.get(buffers, program.attributes);
+		if(indices == null || vertices == null) return false;
 
-				switch(blendMode) {
-					case FoxBlendMode.SUBTRACT: 
-						gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
-					case FoxBlendMode.DARKEN:
-						gl.blendEquation(0x8007); // GL_MIN
-					case FoxBlendMode.LIGHTEN:
-						gl.blendEquation(0x8008); // GL_MAX
-					default:
-						gl.blendEquation(gl.FUNC_ADD);
-				}
-				
-				// Functions
-				switch(blendMode) {
-					case FoxBlendMode.MIX: 
-						gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-					case FoxBlendMode.ADD: 
-						gl.blendFunc(gl.ONE, gl.ONE);
-					case FoxBlendMode.SUBTRACT: 
-						gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-					case FoxBlendMode.MULTIPLY: 
-						gl.blendFunc(gl.DST_COLOR, gl.ZERO);
-					case FoxBlendMode.PREMULTIPLIED_ALPHA: 
-						gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-					case FoxBlendMode.SCREEN: 
-						gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
-					case FoxBlendMode.ERASE: 
-						gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
-					case FoxBlendMode.EXCLUSION: 
-						gl.blendFunc(gl.ONE_MINUS_DST_COLOR, gl.ONE_MINUS_SRC_COLOR);
-					case FoxBlendMode.XOR:
-						gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-					case FoxBlendMode.MASK:
-						gl.blendFunc(gl.ZERO, gl.SRC_ALPHA);
-					case FoxBlendMode.LIGHTEN, 
-						 FoxBlendMode.DARKEN:
-						gl.blendFunc(gl.ONE, gl.ONE);
-					default: 
-						gl.blendFunc(gl.ONE, gl.ZERO);
-				}
+		var bgfx = context.bgfx;
+		bindTextures(shader); // Can make views
+
+		var bottomLeft = bgfx.getCaps().originBottomLeft;
+		if(__view == -1 || __viewFrame != context.__frameId) {
+			var framebuffer = getTargetFramebuffer();
+			if(framebuffer == null) {
+				bgfx.discard();
+				return false;
 			}
+			var y = bottomLeft ? getTargetHeight() - __viewport.y - __viewport.height : __viewport.y;
+			__view = newView(framebuffer, Std.int(__viewport.x), Std.int(y), Std.int(__viewport.width), Std.int(__viewport.height));
+			// Making it can end the frame, and textures with it
+			if(__viewFrame != context.__frameId) bindTextures(shader);
+			__viewFrame = context.__frameId;
+		}
+		shader.__submitUniforms();
 
-			FoxRenderer.__blendMode = blendMode;
+		bgfx.setDynamicVertexBuffer(0, vertices);
+		bgfx.setDynamicIndexBufferIndices(indices, 0, elements);
+		if(program.isInstanced) bgfx.setInstanceDataFromDynamicVertexBuffer(instances, 0, count);
+		else if(count > 1) bgfx.setInstanceCount(count);
+		bgfx.setState(__state, 0);
+		bgfx.setStencil(__stencilFront, __stencilBack);
+		if(__scissor != null) {
+			var y = bottomLeft ? getTargetHeight() - __scissor.y - __scissor.height : __scissor.y;
+			bgfx.setScissor(Std.int(__scissor.x), Std.int(y), Std.int(__scissor.width), Std.int(__scissor.height));
+		}
+		bgfx.submit(__view, program.program, 0, bgfx.DISCARD_ALL);
+
+		FoxRenderer.drawCalls += 1;
+		FoxRenderer.verticesDrawn += elements * count;
+		return true;
+	}
+
+	// For both the color and the alpha
+	static inline function blendEquation(equation:Int64):Int64 {
+		return equation | (equation << 3);
+	}
+
+	static function getBlendState(blendMode:FoxBlendMode):Int64 {
+		var bgfx = context.bgfx;
+		return switch(blendMode) {
+			case FoxBlendMode.MIX: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_SRC_ALPHA, bgfx.STATE_BLEND_INV_SRC_ALPHA);
+			case FoxBlendMode.ADD: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_ONE);
+			case FoxBlendMode.SUBTRACT: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_SRC_ALPHA, bgfx.STATE_BLEND_ONE) | blendEquation(bgfx.STATE_BLEND_EQUATION_REVSUB);
+			case FoxBlendMode.MULTIPLY: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_DST_COLOR, bgfx.STATE_BLEND_ZERO);
+			case FoxBlendMode.PREMULTIPLIED_ALPHA: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_INV_SRC_ALPHA);
+			case FoxBlendMode.SCREEN: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_INV_SRC_COLOR);
+			case FoxBlendMode.ERASE: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_ZERO, bgfx.STATE_BLEND_INV_SRC_ALPHA);
+			case FoxBlendMode.EXCLUSION: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_INV_DST_COLOR, bgfx.STATE_BLEND_INV_SRC_COLOR);
+			case FoxBlendMode.XOR:
+				bgfx.blendFunc(bgfx.STATE_BLEND_INV_DST_ALPHA, bgfx.STATE_BLEND_INV_SRC_ALPHA);
+			case FoxBlendMode.MASK:
+				bgfx.blendFunc(bgfx.STATE_BLEND_ZERO, bgfx.STATE_BLEND_SRC_ALPHA);
+			case FoxBlendMode.LIGHTEN: 
+				bgfx.blendFunc(bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_ONE) | blendEquation(bgfx.STATE_BLEND_EQUATION_MAX);
+			case FoxBlendMode.DARKEN:
+				bgfx.blendFunc(bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_ONE) | blendEquation(bgfx.STATE_BLEND_EQUATION_MIN);
+			default: Int64.make(0, 0);
 		}
 	}
 
+	/**
+		Sets the region where pixels can be drawn, starting from the bottom left of the target. `null` or an empty one disables it
+	**/
 	public static function setScissorRect(rect:Rectangle) {
-		var enabled = rect == null ? false : !rect.isEmpty();
-		if(FoxRenderer.__scissorTest != enabled) {
-			var gl = context.gl;
-			if(enabled) {
-				gl.enable(gl.SCISSOR_TEST);
-				gl.scissor(Std.int(rect.x), Std.int(rect.y), Std.int(rect.width), Std.int(rect.height));
-			}
-			else gl.disable(gl.SCISSOR_TEST);
-			FoxRenderer.__scissorTest = enabled;
-		}
+		__scissor = rect == null || rect.isEmpty() ? null : rect;
 	}
 	
 	/** 
@@ -1016,279 +761,128 @@ class FoxRenderer {
 		It can hold any sort of values, for deferred renderers and storage.
 	
 		For a friendly list of available formats, check MDN's [texImage2D() types](https://developer.mozilla.org/en-US/docs/Web/API/WebGLRenderingContext/texImage2D#type). 
-		
-		It applies for standard OpenGL aswell, with the exception of `WEBGL_`.
+		If the device doesn't support one, the closest that it does is used.
+
+		@param mipmaps Whether to have space for mipmaps
+		@param isTarget Whether it can be rendered to
 	**/
-	public static function createTextureStorage(width:Int, height:Int, format:String="rgba", type:String="unsigned_byte"):Texture {
-		var gl = context.gl;
-		var tex = createOpenFLTemplateTexture(width, height);
-		// Create texture with our format to be bound to a framebuffer
+	public static function createTextureStorage(width:Int, height:Int, format:String="rgba", type:String="unsigned_byte", mipmaps:Bool=false, isTarget:Bool=true):Texture {
+		var bgfx = context.bgfx;
+		var bgfxFormat = getTextureFormat(format, type, isTarget);
+		var flags = isTarget ? bgfx.TEXTURE_RT : Int64.make(0, 0);
 
-		var data = FoxRenderer.getTextureFormat(format);
-		var type = Reflect.field(gl, type.toUpperCase());
-
-		if(data.internalFormat == null || data.format == null || type == null) {
-			trace("INVALID TEXTURE FORMAT!", data, type);
-			return null;
-		}
-
-		tex.__textureID = gl.createTexture();
-		context.__bindGLTexture2D(tex.__textureID);
-
-		tex.__internalFormat = data.internalFormat;
-		tex.__format = data.format;
-		gl.texImage2D(gl.TEXTURE_2D, 0, tex.__internalFormat, width, height, 0, tex.__format, type, null);
-		context.__bindGLTexture2D(null);
-
-		return tex;
-	}
-
-	public static function createTextureCubemapStorage(size:Int, format:String="rgba", type:String="unsigned_byte"):CubeTexture {
-		var gl = context.gl;
-		var tex = createOpenFLTemplateCubeTexture(size);
-
-		var data = FoxRenderer.getTextureFormat(format);
-		var type = Reflect.field(gl, type.toUpperCase());
-
-		if(data.internalFormat == null || data.format == null || type == null) {
-			trace("INVALID TEXTURE FORMAT!", data, type);
-			return null;
-		}
-
-		tex.__textureID = gl.createTexture();
-		context.__bindGLTextureCubeMap(tex.__textureID);
-
-		tex.__internalFormat = data.internalFormat;
-		tex.__format = data.format;
-		
-		// Set sides of the cubemap
-		for(i in 0...6) {
-			var side = gl.TEXTURE_CUBE_MAP_POSITIVE_X + i;
-			gl.texImage2D(side, 0, tex.__internalFormat, size, size, 0, tex.__format, type, null);
-		}
-		
-		context.__bindGLTextureCubeMap(null);
-		
-		return tex;
-	}
-
-	public static function createOpenFLTemplateTexture(width:Int, height:Int, withGL:Bool=false) {
-		var gl = context.gl;
-
-		// Create dummy texture object
+		// It doesn't make a texture on the GPU until something is uploaded
 		FoxRenderer.allocationsThisFrame += 2;
-		@:privateAccess var tex = new Texture(context, 2, 2, cast 1, false, 0);
-
-		// Cleanup
-		tex.dispose();
-
-		// Now setup our texture
-		tex.__width = width;
-		tex.__height = height;
-
-		if(withGL) {
-			tex.__textureID = gl.createTexture();
-			context.__bindGLTexture2D(tex.__textureID);
-		}
-
+		@:privateAccess var tex = new Texture(context, width, height, cast 1, false, 0);
+		tex.__textureID = bgfx.createTexture2D(width, height, mipmaps, 1, bgfxFormat, flags);
+		tex.__format = tex.__internalFormat = bgfxFormat;
+		tex.__textureFlags = flags;
 		return tex;
 	}
 
-	public static function createOpenFLTemplateCubeTexture(size:Int, withGL:Bool=false) {
-		var gl = context.gl;
+	public static function createTextureCubemapStorage(size:Int, format:String="rgba", type:String="unsigned_byte", mipmaps:Bool=false):CubeTexture {
+		var bgfx = context.bgfx;
+		var bgfxFormat = getTextureFormat(format, type);
 
-		// Create dummy texture object
 		FoxRenderer.allocationsThisFrame += 2;
-		@:privateAccess var tex = new CubeTexture(context, 2, cast 1, false, 0);
-
-		// Cleanup
-		tex.dispose();
-
-		// Now setup our texture
-		tex.__width = size;
-		tex.__height = size;
-
-		if(withGL) {
-			tex.__textureID = gl.createTexture();
-			context.__bindGLTextureCubeMap(tex.__textureID);
-		}
-
+		@:privateAccess var tex = new CubeTexture(context, size, cast 1, false, 0);
+		tex.__textureID = bgfx.createTextureCube(size, mipmaps, 1, bgfxFormat, bgfx.TEXTURE_RT);
+		tex.__format = tex.__internalFormat = bgfxFormat;
+		tex.__textureFlags = bgfx.TEXTURE_RT;
 		return tex;
 	}
 
-	public static function getGLCubemapSide(side:FoxCubemapSide):Int {
-		var gl = context.gl;
-		return switch(side) {
-			case FoxCubemapSide.RIGHT: gl.TEXTURE_CUBE_MAP_POSITIVE_X;
-			case FoxCubemapSide.LEFT: gl.TEXTURE_CUBE_MAP_NEGATIVE_X;
-			case FoxCubemapSide.TOP: gl.TEXTURE_CUBE_MAP_POSITIVE_Y;
-			case FoxCubemapSide.BOTTOM: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y;
-			case FoxCubemapSide.BACK: gl.TEXTURE_CUBE_MAP_POSITIVE_Z;
-			case FoxCubemapSide.FRONT: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z;
-			default: throw "Illegal operation";
-		}
-	}
-
-	public static function checkFrameBuffer():Bool {
-		var gl = context.gl;
-		var status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-		if(status != gl.FRAMEBUFFER_COMPLETE) {
-			FoxLog.warning('FoxRenderer', 'FRAMEBUFFER NOT COMPLETE. Status: $status');
-			return false;
-		}
-		return true;
-	}
-
-	public static function getTextureFormat(fmt:String):{internalFormat:Null<Int>, format:Null<Int>} {
-		var gl = context.gl;
-		fmt = fmt.toUpperCase();
-
-		if(fmt == "LUMINANCE" || fmt == "ALPHA" || fmt == "LUMINANCE_ALPHA") return {
-			internalFormat: Reflect.field(gl, fmt),
-			format: Reflect.field(gl, fmt)
-		};
-		else if(StringTools.startsWith(fmt, "DEPTH_COMPONENT")) return {
-			internalFormat: Reflect.field(gl, fmt),
-			format: gl.DEPTH_COMPONENT
-		}
-		else if(StringTools.endsWith(fmt, "STENCIL8")) return {
-			internalFormat: Reflect.field(gl, fmt),
-			format: gl.DEPTH_STENCIL
-		}
-
-		var format = "";
-		var isInt = StringTools.endsWith(fmt, "I");
-
-		for(c in ["R","G","B","A"]) if(StringTools.contains(fmt, c)) format += c;
-		if(format == "R") format = "RED"; // Single channel has this special name
-
-		format += isInt ? "_INTEGER" : "";
-		return {
-			internalFormat: Reflect.field(gl, fmt),
-			format: Reflect.field(gl, format)
-		};
+	static function hasFormat(format:Int, caps:Int):Bool {
+		return (cast context.bgfx.getCaps().formats[format]:Int) & caps == caps;
 	}
 
 	/**
-		Creates and compiles a GL program and shaders from sources
-
-		Optionally, an array of include file metadata can be provided for debugging files if compilation fails
+		Gets the bgfx format for the name of an OpenGL format and type
 	**/
-	public static function createGLProgramFromSources(vertexSource:String, fragmentSource:String, ?shaderAssetsKey:String):FoxShaderProgramData {
-		var programData:FoxShaderProgramData = {
-			glProgram: null,
-			glFragmentShader: null,
-			glVertexShader: null
-		};
-		
-		var vertShader = programData.glVertexShader = GL.createShader(context.gl.VERTEX_SHADER);
-		if(!compileGLShaderDebug(vertShader, vertexSource, shaderAssetsKey)) return null;
+	public static function getTextureFormat(fmt:String, type:String="unsigned_byte", isTarget:Bool=true):BGFXTextureFormat {
+		fmt = fmt.toUpperCase();
+		type = type.toUpperCase();
 
-		var fragShader = programData.glFragmentShader = GL.createShader(context.gl.FRAGMENT_SHADER);
-		if(!compileGLShaderDebug(fragShader, fragmentSource, shaderAssetsKey)) return null;
+		var candidates:Array<BGFXTextureFormat>;
+		if(StringTools.endsWith(fmt, "STENCIL8"))
+			candidates = [BGFXTextureFormat.D24S8, BGFXTextureFormat.D32FS8];
+		else if(StringTools.startsWith(fmt, "DEPTH_COMPONENT")) candidates = switch(fmt.substr(15)) {
+			case "16": [BGFXTextureFormat.D16, BGFXTextureFormat.D24];
+			case "32", "32F": [BGFXTextureFormat.D32F, BGFXTextureFormat.D24, BGFXTextureFormat.D16];
+			default: [BGFXTextureFormat.D24, BGFXTextureFormat.D32F, BGFXTextureFormat.D24S8, BGFXTextureFormat.D16];
+		}
+		else {
+			var size = new EReg("(8|16|32)F?$", "");
+			var bits = size.match(fmt) ? size.matched(1) : switch(type) {
+				case "FLOAT": "32";
+				case "HALF_FLOAT", "HALF_FLOAT_OES": "16";
+				default: "8";
+			}
+			// Formats of 3 channels are rarely supported
+			var channels = StringTools.contains(fmt, "B") ? 4 : (StringTools.contains(fmt, "G") ? 2 : 1);
+			var half = [BGFXTextureFormat.R16F, BGFXTextureFormat.RG16F, null, BGFXTextureFormat.RGBA16F][channels - 1];
+			candidates = switch(bits) {
+				case "32": [[BGFXTextureFormat.R32F, BGFXTextureFormat.RG32F, null, BGFXTextureFormat.RGBA32F][channels - 1], half];
+				case "16": [half];
+				default: [[BGFXTextureFormat.R8, BGFXTextureFormat.RG8, null, BGFXTextureFormat.RGBA8][channels - 1]];
+			}
+			candidates.push(BGFXTextureFormat.RGBA8);
+		}
 
-		var program = programData.glProgram = GL.createProgram();
-		GL.bindAttribLocation(program, 0, "foxlite_Position");
+		var bgfx = context.bgfx;
+		var needed = isTarget ? bgfx.CAPS_FORMAT_TEXTURE_FRAMEBUFFER : bgfx.CAPS_FORMAT_TEXTURE_2D;
+		for(format in candidates) if(hasFormat(format, needed)) return format;
+		return candidates[candidates.length - 1];
+	}
 
-		GL.attachShader(program, vertShader);
-		GL.attachShader(program, fragShader);
-		GL.linkProgram(program);
+	/**
+		Translates and compiles a shader. Returns `null` if it fails, with the errors in the log.
+	**/
+	public static function createProgramFromSources(vertexSource:String, fragmentSource:String, ?shaderAssetsKey:String):FoxShaderProgramData {
+		shaderAssetsKey ??= "<anonymous>";
+		var bgfx = context.bgfx;
+		var caps = bgfx.getCaps();
 
-		if(GL.getProgramParameter(program, context.gl.LINK_STATUS) == 0) {
-			FoxLog.warning("FoxRenderer", 'Could not link shader program:\n${GL.getProgramInfoLog(program)}');
-			GL.deleteProgram(program);
+		var translated:FoxTranslatedShader;
+		try {
+			translated = FoxShaderTranslator.translate(vertexSource, fragmentSource, caps.homogeneousDepth, caps.originBottomLeft);
+		} catch(e:haxe.Exception) {
+			FoxLog.warning("FoxRenderer", 'Error translating the shader $shaderAssetsKey: ${e.message}');
 			return null;
 		}
 
-		return programData;
+		var vertex = compileShader(translated.vertex, translated.varyingDef, true, shaderAssetsKey);
+		var fragment = vertex == null ? null : compileShader(translated.fragment, translated.varyingDef, false, shaderAssetsKey);
+		if(fragment == null) {
+			if(vertex != null) bgfx.destroyShader(vertex);
+			return null;
+		}
+
+		var attributes = 0;
+		for(i => name in ["Position", "TexCoord", "Normal", "Tangent", "Color", "BoneWeight", "BoneIndex"])
+			if(translated.attributes.contains('foxlite_$name')) attributes |= 1 << i; // Same order as FoxVertexBufferType
+
+		return {
+			program: bgfx.createProgram(vertex, fragment, true),
+			uniforms: translated.uniforms,
+			samplers: translated.samplers,
+			attributes: attributes | 1,
+			isInstanced: translated.attributes.contains("foxlite_InstanceData")
+		};
 	}
 
-	public static function compileGLShaderDebug(shader:lime.graphics.opengl.GLShader, source:String, ?shaderAssetsKey:String):Bool {
-		shaderAssetsKey ??= "<anonymous>";
-		GL.shaderSource(shader, source);
-		GL.compileShader(shader);
-		if(GL.getShaderParameter(shader, context.gl.COMPILE_STATUS) == 0) {
-			var log = GL.getShaderInfoLog(shader);
-			var type = GL.getShaderParameter(shader, context.gl.SHADER_TYPE);
-
-			var shaderTypeStr = switch(type) {
-				case 0x8B30: "FRAGMENT";
-				case 0x8B31: "VERTEX";
-				case 0x8DD9: "GEOMETRY";
-				case 0x8E87: "TESSELLATION EVAL";
-				case 0x8E88: "TESSELLATION CTRL";
-				case 0x91B9: "COMPUTE";
-				default: "<unknown type>";
+	static function compileShader(source:String, varyingDef:String, isVertex:Bool, shaderAssetsKey:String):BGFXShader {
+		var bgfx = context.bgfx;
+		var key = ShaderCache.getKey(bgfx, source, varyingDef, isVertex);
+		var bytes = ShaderCache.load(key);
+		if(bytes == null) {
+			bytes = bgfx.compileShaderString(isVertex ? BGFXShaderType.VERTEX : BGFXShaderType.FRAGMENT, source, varyingDef);
+			if(bytes == null) {
+				FoxLog.warning("FoxRenderer", 'Error compiling the ${isVertex ? "vertex" : "fragment"} shader of $shaderAssetsKey:\n${bgfx.getLastShaderMessage()}');
+				return null;
 			}
-
-			var shaderTypeExtStr = switch(type) {
-				case 0x8B30: ".frag";
-				case 0x8B31: ".vert";
-				case 0x8DD9: ".geom";
-				case 0x8E87, 0x8E88: ".tess";
-				default: ".glsl";
-			}
-
-			var e = new EReg('(ERROR|WARNING):\\s+(\\d+):(\\d+):', 'i');
-			var pragmaInclude = new EReg('#pragma\\s+(endinclude|include)\\((.*)\\)', 'i');
-
-			while(e.match(log)) {
-				var ln = Std.parseInt(e.matched(3)) ?? 0; // erroring line
-				var l:Int = 0;
-				var includeStack:GenericStack<IncludeStackInfo> = new GenericStack();
-				includeStack.add({line: 0, fileName: shaderAssetsKey});
-
-				var current = includeStack.first();
-				if(ln != 0) FoxLoaderUtil.forEachLineControl(source, line -> {
-					if(pragmaInclude.match(line)) {
-						switch(pragmaInclude.matched(1)) {
-							case "include": includeStack.add({line: -1, fileName: pragmaInclude.matched(2)});
-							case "endinclude": includeStack.pop(); 
-						}
-						current = includeStack.first();
-					}
-					current.line++;
-					return (++l) == ln;
-				});
-				current = includeStack.first();
-				// replace this with smth better eventually
-				var fileName = StringTools.replace(StringTools.replace(current.fileName, '__', '.'), '#', '/');
-				var line:String = ln == 0 ? "?" : Std.string(current.line);
-				var ext = haxe.io.Path.extension(fileName) == "" ? shaderTypeExtStr : "";
-				log = e.replace(log, '$1: $fileName$ext:$line:');
-			}
-			var msg = 'Error compiling $shaderTypeStr shader: \n$log';
-			FoxLog.log('FoxRenderer', msg);
-			return false;
+			ShaderCache.save(key, bytes, new StringMap());
 		}
-		return true;
-	}
-
-	public static function setAttributePointerAt(index:Int, buffer:FoxVertexBuffer, bufferOffset:Int=0) {
-		if(index < 0) return;
-		if(buffer?.id == null) {
-			GL.disableVertexAttribArray(index);
-			context.__bindGLArrayBuffer(null);
-			return;
-		}
-		context.__bindGLArrayBuffer(buffer.id);
-		GL.enableVertexAttribArray(index);
-		GL.vertexAttribPointer(index, buffer.components, buffer.type, buffer.normalized, buffer.stride, bufferOffset);
-	}
-
-	public static function setAttributePointerMultiAt(index:Int, buffer:FoxVertexMultiBuffer, regions:Int=1) {
-		if(index < 0) return;
-		if(buffer?.id == null) {
-			for(i in 0...regions) GL.disableVertexAttribArray(index+i);
-			context.__bindGLArrayBuffer(null);
-			return;
-		}
-		context.__bindGLArrayBuffer(buffer.id);
-		
-		for(i in 0...regions) {
-			var region = buffer.regions[i];
-			GL.enableVertexAttribArray(index+i);
-			GL.vertexAttribPointer(index+i, region.components, buffer.type, region.normalized, region.stride, region.offset);
-		}
+		return bgfx.createShader(bgfx.copy(UInt8Array.fromBytes(bytes), bytes.length));
 	}
 }

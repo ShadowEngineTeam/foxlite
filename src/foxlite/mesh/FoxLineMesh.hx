@@ -82,7 +82,7 @@ class FoxLineMesh extends FoxMesh {
 		Call this after creating lines with `addLine()`
 	**/
 	public function build() {
-		bufferUsage = context.gl.DYNAMIC_DRAW;
+		bufferUsage = FoxRenderer.DYNAMIC_DRAW;
 		setArrays(linePositions, lineUVs, indices, null, null, lineColors);
 	}
 

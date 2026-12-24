@@ -6,11 +6,13 @@ package foxlite.texture;
 import StringTools;
 import foxlite.polyfill.TypedArray;
 import foxlite.renderer.FoxRenderer;
+import foxlite.FoxLog;
 import foxlite.texture.FoxTexture;
 import foxlite.material.FoxDepthCompareMode;
-import lime.graphics.opengl.GL;
-import lime.graphics.opengl.GLRenderbuffer;
-import lime.utils.Float32Array;
+import lime.graphics.bgfx.BGFXAttachment;
+import lime.graphics.bgfx.BGFXFrameBuffer;
+import lime.graphics.bgfx.BGFXTexture;
+import lime.graphics.bgfx.BGFXTextureFormat;
 import lime.utils.UInt8Array;
 import openfl.display3D.Context3D;
 import openfl.display3D.textures.Texture;
@@ -25,15 +27,24 @@ import openfl.errors.RangeError;
 	**/
 class FoxFramebuffer {
 	
+	/**
+		Only holds the size, for compatibility with Context3D
+	**/
 	public var glTexture:Texture = null;
-	public var stencilBuffer:GLRenderbuffer = null;
 	public var depthBuffer:FoxTexture = null;
 	public var colorBuffers:Array<FoxTexture> = [];
 	public var hasDepth:Bool = false;
 	public var hasStencil:Bool = false;
 	public var context:Context3D = null;
 
+	/**
+		The output index of each color buffer
+	**/
 	public var drawBuffers:Array<Int> = [];
+
+	// Made when they're needed, by cubemap side
+	var __handles:Array<BGFXFrameBuffer> = [];
+	var __attached:Array<BGFXTexture> = [];
 
 	public var width(get, null):Int;
 	public var height(get, null):Int;
@@ -50,28 +61,59 @@ class FoxFramebuffer {
 		FoxRenderer.allocationsThisFrame += 2;
 		context = FoxRenderer.getContext();
 
-		__initTexture();
+		@:privateAccess glTexture = new Texture(context, 2, 2, cast 1, false, 0);
 	}
 
-	private function __initTexture():Void {
-		// Create dummy texture object
-		
-		@:privateAccess glTexture = new Texture(context, 2, 2, cast 1, false, 0);
+	/**
+		Gets the bgfx framebuffer with the current textures
+	**/
+	public function __getHandle(side:Int=0):BGFXFrameBuffer {
+		// To match the indices of the shader outputs
+		var order = [for(i in 0...drawBuffers.length) i];
+		order.sort((a, b) -> drawBuffers[a] - drawBuffers[b]);
+		var textures = [for(i in order) colorBuffers[i]];
+		if(depthBuffer != null) textures.push(depthBuffer);
+		if(textures.length == 0) return null;
 
-		// Even though we don't tell OpenFL this is a framebuffer, 
-		// we can still attach a depth buffer to it and use it as target
-		glTexture.__optimizeForRenderToTexture = false;
-		glTexture.__getGLFramebuffer(false, 0, 0);
+		var changed = textures.length != __attached.length;
+		if(!changed) for(i => texture in textures) if(texture.glTexture?.__textureID != __attached[i]) changed = true;
+		if(changed) {
+			__destroyHandles();
+			__attached = [for(texture in textures) texture.glTexture?.__textureID];
+		}
+		if(__attached.contains(null)) return null;
 
-		// Cleanup
-		glTexture.dispose();
-		// Now setup our texture
+		if(__handles[side] == null) {
+			var attachments:Array<BGFXAttachment> = [for(i => texture in __attached) {
+				handle: texture,
+				layer: side,
+				flags: i < colorBuffers.length ? 1 : 0 // Makes mipmaps if it has them, depth can't
+			}];
+			__handles[side] = context.bgfx.createFrameBufferFromAttachments(attachments, false);
+		}
+		return __handles[side];
+	}
 
-		// Our GLObjects are gone, but the texture is still here
-		// we can fill it with our own data
+	function __destroyHandles() {
+		for(handle in __handles) if(handle != null) context.bgfx.destroyFrameBuffer(handle);
+		__handles.resize(0);
+		__attached.resize(0);
+	}
 
-		// Create framebuffer
-		glTexture.__glFramebuffer = GL.createFramebuffer();
+	function __canAttach(texture:FoxTexture):Bool {
+		if(texture == null) return true;
+		if(Std.isOfType(texture.glTexture, CubeTexture) != isCubemap()) throw "Invalid texture!";
+		if(texture.glTexture.__textureFlags & context.bgfx.TEXTURE_RT != 0) return true;
+		FoxLog.warning("FoxFramebuffer", "Only textures made with create() can be attached to a framebuffer!");
+		return false;
+	}
+
+	/**
+		If the first color buffer has no alpha channel
+	**/
+	public function isOpaque():Bool {
+		return colorBuffers.length > 0 && @:privateAccess StringTools.startsWith(colorBuffers[0].__format ?? "", "RGB")
+			&& @:privateAccess !StringTools.startsWith(colorBuffers[0].__format, "RGBA");
 	}
 
 	/**
@@ -83,20 +125,11 @@ class FoxFramebuffer {
 		@returns `true` if the framebuffer attachment has been successful
 	**/
 	public function setDepthTexture(?texture:FoxTexture, withStencil:Bool=true):Bool {
-		if(texture != null && Std.isOfType(texture.glTexture, CubeTexture)) throw "Invalid texture!";
-		var gl = context.gl;
-		gl.bindFramebuffer(gl.FRAMEBUFFER, glTexture.__glFramebuffer);
-		// Don't overwrite ours, openfl
-		if(glTexture.__glDepthRenderbuffer == null) glTexture.__glDepthRenderbuffer = gl.createRenderbuffer();
-		var texID = texture?.glTexture?.__textureID;
-		// Attach with stencil buffer aswell
-		var attachment = withStencil ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT;
-		@:privateAccess hasStencil = withStencil && StringTools.endsWith(texture.__format.toUpperCase(), "STENCIL8");
-		gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, cast texID, 0);
+		if(!__canAttach(texture)) return false;
 		hasDepth = texture != null;
-		glTexture.__optimizeForRenderToTexture = hasDepth; // indicate that we do have depth
+		hasStencil = withStencil && hasDepth && @:privateAccess StringTools.endsWith(texture.__format ?? "", "STENCIL8");
 		depthBuffer = texture;
-		return FoxRenderer.checkFrameBuffer();
+		return true;
 	}
 
 	/**
@@ -108,32 +141,29 @@ class FoxFramebuffer {
 		@returns `true` if the framebuffer attachment has been successful
 	**/
 	public function setColorTexture(index:Int, ?texture:FoxTexture):Bool {
-		if(texture != null && Std.isOfType(texture.glTexture, CubeTexture)) throw "Invalid texture!";
-		var gl = context.gl;
-		gl.bindFramebuffer(gl.FRAMEBUFFER, glTexture.__glFramebuffer);
+		if(!__canAttach(texture)) return false;
 
-		// lime's GL.COLOR_ATTACHMENT0 is not available in polymod?
-		var colorAttachment:Int = gl.COLOR_ATTACHMENT0 + index;
-		// Store for later use
+		var idx = drawBuffers.indexOf(index);
 		if(texture != null) {
-			if(!drawBuffers.contains(colorAttachment)) {
-				drawBuffers.push(colorAttachment);
+			if(idx == -1) {
+				drawBuffers.push(index);
 				colorBuffers.push(texture);
 			}
-			// To have some level of compatibility with Context3D, adapt the resolution of buffer0
-			if(index == 0) {
-				glTexture.__width = texture.glTexture.__width;
-				glTexture.__height = texture.glTexture.__height;
-			}
-		}
-		else {
-			var idx = drawBuffers.indexOf(colorAttachment);
-			if(idx != -1) colorBuffers.splice(idx, 1); // Remove buffer
-			drawBuffers.remove(colorAttachment);
-		}
+			else colorBuffers[idx] = texture;
 
-		gl.framebufferTexture2D(gl.FRAMEBUFFER, colorAttachment, gl.TEXTURE_2D, texture?.glTexture?.__textureID, 0);
-		return FoxRenderer.checkFrameBuffer();
+			// To have some level of compatibility with Context3D, adapt the resolution of buffer0
+			if(index == 0) __setSize(texture);
+		}
+		else if(idx != -1) {
+			drawBuffers.splice(idx, 1);
+			colorBuffers.splice(idx, 1);
+		}
+		return true;
+	}
+
+	function __setSize(texture:FoxTexture) {
+		glTexture.__width = texture.width;
+		glTexture.__height = texture.height;
 	}
 
 	/**
@@ -145,23 +175,17 @@ class FoxFramebuffer {
 		if(newWidth == width && newHeight == height) {
 			return;
 		}
-		var textures = colorBuffers.map(f -> f.resize(newWidth, newHeight));
-		glTexture.dispose();
-		if(stencilBuffer != null) GL.deleteRenderbuffer(stencilBuffer);
-		stencilBuffer = null;
-		__initTexture();
-		if(hasDepth) {
-			setDepthTexture(depthBuffer.resize(newWidth, newHeight), hasStencil);
-		}
-		for(t in 0...textures.length) setColorTexture(t, textures[t]);
+		for(texture in colorBuffers) texture.resize(newWidth, newHeight);
+		depthBuffer?.resize(newWidth, newHeight);
+		if(colorBuffers.length > 0) __setSize(colorBuffers[0]);
 	}
 
 	/**
 		Reads a region of the framebuffer texture in the GPU and stores it in a buffer.
 
-		This function isn't properly implemented yet.
+		__Note:__ This operation is slow, it waits for the GPU to finish! It only works with textures of 8 bits per channel.
 
-		__Note:__ This operation is slow!
+		The first row is the bottom one.
 
 		@param x The X coordinate of the region 
 		@param y The Y coordinate of the region
@@ -171,55 +195,25 @@ class FoxFramebuffer {
 
 	**/
 	public function readPixels(x:Int=0, y:Int=0, ?width:Int, ?height:Int, ?output:UInt8Array):UInt8Array {
-		var gl = context.gl;
-		gl.bindFramebuffer(gl.FRAMEBUFFER, glTexture.__glFramebuffer);
+		var source = colorBuffers[drawBuffers.indexOf(0)]?.glTexture;
+		if(source?.__textureID == null || source.__format != BGFXTextureFormat.RGBA8) {
+			FoxLog.warning("FoxFramebuffer", "Only color buffers of 8 bits per channel can be read!");
+			return null;
+		}
+		if(width == null) width = this.width - x;
+		if(height == null) height = this.height - y;
 
-		if(width == null) width = glTexture.__width;
-		if(height == null) height = glTexture.__height;
-
-		// Allocate space 
-		var buffer = output;
-		if(buffer == null) buffer = new UInt8Array(width*height*4);
-
-		gl.readPixels(x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buffer);
-		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		var buffer = output ?? new UInt8Array(width*height*4);
+		FoxRenderer.__readTexture(source, x, y, width, height, buffer);
 		return buffer;
 	}
 
-	/**
-		Same as `readPixels()` but for the depth buffer instead (if attached)
-
-		__Note:__ This operation is slow!
-
-		__Note 2:__ Due to WebGL limitations, this does not work in HTML5.
-
-		@returns a `Float32Array` containing depth values
-	**/
-	public function readDepth(x:Int=0, y:Int=0, ?width:Int, ?height:Int, ?output:Float32Array):Float32Array {
-		var gl = context.gl;
-		gl.bindFramebuffer(gl.FRAMEBUFFER, glTexture.__glFramebuffer);
-
-		if(width == null) width = glTexture.__width;
-		if(height == null) height = glTexture.__height;
-
-		// Allocate space 
-		var buffer = output;
-		if(buffer == null) buffer = new Float32Array(width*height*4);
-
-		gl.readPixels(x, y, width, height, gl.DEPTH_COMPONENT, gl.FLOAT, buffer);
-		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-		return buffer;
-	}
-	
 	public function isCubemap():Bool {
 		return false;
 	}
 
 	public function destroy(destroyBuffers:Bool=false) {
-		var gl = context.gl;
-		glTexture.dispose();
-		if(stencilBuffer != null) gl.deleteRenderbuffer(stencilBuffer);
-		stencilBuffer = null;
+		__destroyHandles();
 		drawBuffers.resize(0);
 		if(destroyBuffers) {
 			depthBuffer?.destroy();
@@ -265,16 +259,13 @@ class FoxFramebuffer {
 		By default, FoxLite shaders and passes are all Forward Rendered, meaning
 		lighting happens when the geometry is rendered.
 
-		__Note:__ This requires `GL_EXT_draw_buffers` extension support in the OpenGL context,
-		otherwise no data will be writen to the buffers other than the first one.
-
-		__Note 2:__ Alpha channel will be always available for extra storage.
+		__Note:__ Alpha channel will be always available for extra storage.
 
 		If `bufferCount` is 0, only the depth buffer will be attached to the framebuffer, which may not work on all platforms.
 	**/
 	public static function createDeferred(width:Int, height:Int, bufferCount:Int=1, precision:String="32F"):FoxFramebuffer {
-		final maxColorAttachments = 32;
-		if(bufferCount >= maxColorAttachments) throw new RangeError('gl.MAX_COLOR_ATTACHMENTS exceeded. ($bufferCount of $maxColorAttachments)');
+		final maxColorAttachments = FoxRenderer.getContext().bgfx.getCaps().limits.maxFBAttachments;
+		if(bufferCount > maxColorAttachments) throw new RangeError('Too many color attachments. ($bufferCount of $maxColorAttachments)');
 		var fb = new FoxFramebuffer();
 		var depth = FoxTexture.create(width, height, "DEPTH24_STENCIL8", "UNSIGNED_INT_24_8");
 		depth.filter = FoxTextureFilter.NEAREST;

@@ -1,6 +1,5 @@
 package foxlite.texture;
 
-import Reflect;
 import foxlite.renderer.FoxRenderer;
 import foxlite.texture.FoxTexture;
 import haxe.io.Bytes;
@@ -42,8 +41,7 @@ class FoxTextureBuffer extends FoxTexture {
 
 	var _length:Int = 0;
 
-	var _glFormat:Int = -1;
-	var _glType:Int = -1;
+	var _channels:Int = 0;
 
 	/**
 		Creates a new texture buffer to store data. To upload it to the GPU, call `updateGPU()` afterwards.
@@ -69,10 +67,10 @@ class FoxTextureBuffer extends FoxTexture {
 		@param channels The number of channels to use in the texture, they correspond to Red, Green, Blue and Alpha.
 	**/
 	public function create(length:Int, channels:Int) {
-		var gl = context.gl;
 		destroy(); // Free memory
 
 		_length = length;
+		_channels = channels;
 		
 		buffer = new Float32Array(length * channels);
 		bytes = cast buffer.buffer;
@@ -113,14 +111,11 @@ class FoxTextureBuffer extends FoxTexture {
 			return;
 		}
 
-		var texFmtData = FoxRenderer.getTextureFormat(formatString);
-		_glFormat = texFmtData.format;
-		_glType = Reflect.field(gl, typeString.toUpperCase());
-
+		final target = buffer;
 		function task() {
-			glTexture = FoxRenderer.createTextureStorage(length, 1, formatString, typeString);
-			// Update texture state
-			FoxRenderer.useTexture(0, this);
+			if(target != buffer) return; // It was created again or destroyed
+			glTexture = FoxRenderer.createTextureStorage(length, 1, formatString, typeString, false, false);
+			updateGPU(); // Data that was written before the texture existed
 		}
 		
 		if(FoxRenderer.forceSyncLoading)
@@ -140,16 +135,15 @@ class FoxTextureBuffer extends FoxTexture {
 		__Note:__ The data won't update if there's no gpu texture attached, but
 		will be retained on the buffer for the next update call.
 	**/
-	public inline function updateGPU() {
+	public function updateGPU() {
 		if(!loaded) return;
-		var gl = context.gl; // Use lime GL for HScript
-		
-		#if (js && html5)
-		gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0); // do NOT PREMULTIPLY RGB WITH ALPHA, it will MESS UP texture buffers.
-		#end
-
-		context.__bindGLTexture2D(glTexture.__textureID);
-		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, _length, 1, _glFormat, _glType, buffer);
+		var bgfx = context.bgfx;
+		var data = buffer;
+		if(_channels == 3) { // There are no RGB formats
+			data = new Float32Array(_length * 4);
+			for(i in 0..._length) for(c in 0...3) data[i * 4 + c] = buffer[i * 3 + c];
+		}
+		bgfx.updateTexture2D(glTexture.__textureID, 0, 0, 0, 0, _length, 1, bgfx.copy(data));
 	}
 
 	// -------------------------------------------------------

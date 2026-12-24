@@ -329,8 +329,9 @@ class FoxGLTFLoader {
 						// This method is completely detached from openfl's BitmapData operations
 						// Unless we find a better method, we'll stick with this
 						function task() {
-							texture.glTexture = FoxRenderer.createTextureStorage(image.width, image.height, image.transparent ? "rgba" : "rgb");
-							(cast texture.glTexture:Texture).uploadFromTypedArray(image.buffer.data);
+							var glTexture = FoxRenderer.getContext().createTexture(image.width, image.height, cast 1, false);
+							glTexture.__uploadFromImage(image);
+							texture.glTexture = glTexture;
 						}
 						
 						if(FoxRenderer.forceSyncLoading)

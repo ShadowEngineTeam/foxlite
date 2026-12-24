@@ -27,8 +27,8 @@ import foxlite.math.FoxMathUtil;
 import foxlite.mesh.buffer.FoxVertexBufferType;
 import foxlite.mesh.FoxQuadMesh;
 import foxlite.polyfill.TypedArray;
+import foxlite.renderer.FoxRenderer;
 import foxlite.texture.FoxTexture;
-import lime.graphics.opengl.GL;
 import lime.utils.Float32Array;
 import openfl.display.BitmapData;
 
@@ -88,7 +88,7 @@ class FoxFlxSprite extends FoxModel {
 		material_.blendMode = FoxBlendMode.MIX; 
 		material_.alphaScissor = 0.05; // Cutout invisible pixels
 
-		var mesh = new FoxQuadMesh(target.width * pixelSize, target.height * pixelSize, material_, 2, context.gl.DYNAMIC_DRAW);
+		var mesh = new FoxQuadMesh(target.width * pixelSize, target.height * pixelSize, material_, 2, FoxRenderer.DYNAMIC_DRAW);
 		addMesh(mesh);
 		//calculateMesh(); // Calculate on 1st frame instead
 	}
@@ -220,7 +220,6 @@ class FoxFlxSprite extends FoxModel {
 			_matrix.translate(-sprite.origin.y-srcY, -sprite.origin.x);
 		}
 		else _matrix.translate(-sprite.origin.x, -sprite.origin.y);
-		_matrix.translate(-sprite.frameOffset.x, -sprite.frameOffset.y);
 	}
 
 	/**

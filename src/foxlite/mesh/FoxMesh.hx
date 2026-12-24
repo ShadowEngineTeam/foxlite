@@ -43,7 +43,7 @@ class FoxMesh {
 
 		__Note:__ This will be applied on the next call to `setArrays()`.
 	**/
-	public var bufferUsage:Int = 0x88E4; // Only for initialization, corresponds to GL.STATIC_DRAW
+	public var bufferUsage:Int = 0x88E4; // Only for initialization, corresponds to FoxRenderer.STATIC_DRAW
 
 	public var material(default, set):FoxMaterial = null;
 	public var assetsKey:String = null;
@@ -115,14 +115,13 @@ class FoxMesh {
 		Updates buffer data on the GPU
 
 		Use this to set portions of it or are updating data constantly.
-		Tip: Make sure the buffer is set to `GL.DYNAMIC_DRAW` on its usage.
+		Tip: Make sure the buffer is set to `FoxRenderer.DYNAMIC_DRAW` on its usage.
 
 		@param type The buffer to update
 		@param data The data array
 		@param offset The index of the buffer where to start writing `data`
 	**/
 	public function updateBuffer(type:FoxVertexBufferType, data:Array<Float>, offset:Int=0) {
-		var gl = context.gl;
 		var buffer = buffers[type];
 		if(buffer == null) return;
 		offset *= buffer.bytesPerElement;
@@ -135,7 +134,6 @@ class FoxMesh {
 		Same as `updateBuffer()` but exclusive to the Index buffer
 	**/
 	public function updateIndexBuffer(data:Array<Int>, offset:Int=0) {
-		var gl = context.gl;
 		var buffer = buffers[FoxVertexBufferType.INDICES];
 		if(buffer == null) return;
 		offset *= buffer.bytesPerElement; // Offset is actually in bytes

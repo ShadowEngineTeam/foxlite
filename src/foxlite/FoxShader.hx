@@ -8,19 +8,18 @@ import haxe.ds.StringMap;
 import foxlite.FoxCache;
 import foxlite.loaders.FoxLoaderUtil;
 import foxlite.renderer.FoxRenderer;
-import foxlite.system.Float32BufferCache;
-import foxlite.system.Int32BufferCache;
+import foxlite.renderer.FoxShaderTranslator;
 import foxlite.texture.FoxTexture;
 
 import openfl.display3D.Context3D;
-import openfl.display3D.Program3D;
 import openfl.geom.Matrix3D;
 import openfl.geom.Vector3D;
 
 import lime.math.Vector2;
 import lime.utils.Float32Array;
 import lime.utils.Assets;
-import lime.graphics.opengl.GL;
+import lime.graphics.bgfx.BGFXProgram;
+import lime.graphics.bgfx.BGFXUniformType;
 
 // Uniform constant types for switch statement
 @:dox(hide) abstract UType(Int) from Int to Int {
@@ -42,13 +41,25 @@ import lime.graphics.opengl.GL;
 	public inline static final SAMPLER_2D = 0x8B5E;
 }
 
-typedef FoxShaderTextureInput = {location:Int, value:FoxTexture};
-typedef FoxUniformCache = {location:Int, type:Int, size:Int};
+typedef FoxShaderTextureInput = {value:FoxTexture};
+
+/**
+	The values of a bgfx uniform, which is a vec4 array
+**/
+typedef FoxUniformValues = {uniform:FoxUniformHandle, data:Float32Array, size:Int, dirty:Bool}
+
+/**
+	A GLSL uniform, `offset` is where it starts in `values`, which is `null` in samplers.
+	Each of its elements has a vec4 per column, that only has as many values as `rows`.
+**/
+typedef FoxUniformCache = {type:Int, size:Int, values:FoxUniformValues, offset:Int, columns:Int, rows:Int};
 
 typedef FoxShaderProgramData = {
-	glProgram:lime.graphics.opengl.GLProgram,
-	glVertexShader:lime.graphics.opengl.GLShader,
-	glFragmentShader:lime.graphics.opengl.GLShader
+	program:BGFXProgram,
+	uniforms:Array<FoxShaderUniform>,
+	samplers:Array<FoxShaderSampler>,
+	attributes:Int, // A bit for each FoxVertexBufferType
+	isInstanced:Bool
 }
 
 class FoxShader {
@@ -59,22 +70,9 @@ class FoxShader {
 
 	public inline static final PRAGMA_FOXFLAGS = "#pragma foxflags";
 	public inline static final PRAGMA_SHADOW_PROGRAM = "#pragma shadow_program_check";
-	public inline static final PRAGMA_OPENGL3 = "#pragma opengl3";
-	public inline static final PRAGMA_OPENGL4 = "#pragma opengl4";
-	public inline static final PRAGMA_OPENGL_AUTO = "#pragma opengl";
-
-	// Based on OpenGL 3.2
-	// https://github.com/mattdesl/lwjgl-basics/wiki/GLSL-Versions
-	public inline static final OPENGL3_VERSION = "#version 150"; 
-	public inline static final OPENGL3_VERSION_ES = "#version 300 es"; 
-
-	// Only available in desktop platforms
-	public inline static final OPENGL4_VERSION = "#version 450"; 
-
 	public static var GLOBAL_FLAGS:Array<String> = [];
 
 	var context:Context3D;
-	var gl:#if lime lime.graphics.WebGLRenderContext #else Dynamic #end;
 
 	/**
 		Version of the shader for the shadow pass only
@@ -85,38 +83,22 @@ class FoxShader {
 	public var program:FoxShaderProgramData = null;
 	public var textureInput:Map<String, FoxShaderTextureInput> = new StringMap();
 	public var uniformCache:Map<String, FoxUniformCache> = new StringMap();
-	public final attribIdx = {
-		position: -1,
-		texCoord: -1,
-		normal: -1,
-		tangent: -1,
-		color: -1,
-		boneWeight: -1,
-		boneIndex: -1,
-		instanceData: -1
-	};
+	var __values:Array<FoxUniformValues> = [];
 
 	/**
-		Cached skin location for fast access
+		If the shader supports skinning
 	**/
-	public var __uSkinnedLocation:Int = -1;
+	public var __isSkinned:Bool = false;
 
 	/**
-		Cached bone data location for fast access
+		If the shader supports instancing
 	**/
-	public var __bonesDataLocation:Int = -1;
-	public var __bonesDataSizeLocation:Int = -1;
-	public var __prevBonesDataLocation:Int = -1;
-
-	/**
-		Cached instanced location for fast access
-	**/
-	public var __uInstancedLocation:Int = -1;
+	public var __isInstanced:Bool = false;
 
 	public var __hasLights:Bool = false;
 
 	/**
-		Variable to keep track of combined shaders
+		If the program is from another shader
 	**/
 	public var __isCombined:Bool = false; 
 
@@ -140,14 +122,8 @@ class FoxShader {
 	**/
 	public var shaderDefines(default, never):Array<String> = [];
 
-	/**
-		A temporary array to store matrix values, cached for speed
-	**/
-	var __tmpMatrix:Float32Array = new Float32Array(16);
-
 	public function new():Void {
 		context = FoxRenderer.getContext();
-		gl = context.gl;
 	}
 
 	public static function staticInit() {}
@@ -159,25 +135,11 @@ class FoxShader {
 		vert = FoxShader.processIncludes(vert);
 		frag = FoxShader.processIncludes(frag);
 
-		// ---- Process OPENGL pragma ----
-		
-		var gl3VersionCode = switch(FoxRenderer.renderContext) {
-			case 'OPENGL': OPENGL3_VERSION;
-			case 'WEBGL', 'OPENGLES': OPENGL3_VERSION_ES;
-			default: "";
-		}
-		vert = StringTools.replace(vert, PRAGMA_OPENGL3, gl3VersionCode);
-		frag = StringTools.replace(frag, PRAGMA_OPENGL3, gl3VersionCode);
+		// The GLSL version is always the one of FoxShaderTranslator
+		var versionPragma = new EReg("#pragma\\s+opengl\\d?", "g");
+		vert = versionPragma.replace(vert, "");
+		frag = versionPragma.replace(frag, "");
 
-		if(FoxRenderer.renderContext == "OPENGL") {
-			vert = StringTools.replace(vert, PRAGMA_OPENGL4, OPENGL4_VERSION);
-			frag = StringTools.replace(frag, PRAGMA_OPENGL4, OPENGL4_VERSION);
-		}
-
-		var openglContextVersion = '#version ${FoxRenderer.getGLSLVersion()}';
-		vert = StringTools.replace(vert, PRAGMA_OPENGL_AUTO, openglContextVersion);
-		frag = StringTools.replace(frag, PRAGMA_OPENGL_AUTO, openglContextVersion);
-		
 		// ---- Process foxlite flags ----
 
 		var vertexID = '#define VERTEX\n';
@@ -186,8 +148,6 @@ class FoxShader {
 		if(flags == null) flags = [];
 		else flags = flags.copy();
 
-		if(FoxRenderer.renderContext == "WEBGL") flags.push('WEB_GL=${FoxRenderer.getGLVersion()}');
-		
 		flags = FoxShader.sanitizeFlags(flags);
 
 		var defs:String = "";
@@ -316,46 +276,44 @@ class FoxShader {
 	**/
 	public function compile() {
 		if(program != null) return;
-		program = FoxRenderer.createGLProgramFromSources(__vertSource, __fragSource, assetsKey);
+		program = FoxRenderer.createProgramFromSources(__vertSource, __fragSource, assetsKey);
 		initCache();
 		__needsCompiling = false;
 	}
 
 	public function initCache() {
 		if(program == null) return;
-		final glProgram = program.glProgram;
-		
-		gl.useProgram(glProgram); 
 		uniformCache.clear();
-		var activeUniforms = gl.getProgramParameter(glProgram, gl.ACTIVE_UNIFORMS);
-		for(a in 0...activeUniforms) {
-			var info = gl.getActiveUniform(glProgram, a);
-			var location = gl.getUniformLocation(glProgram, info.name);
-			var name = info.name;
-			// Sanitize for uniform arrays, but allow struct arrays
-			if(StringTools.endsWith(name, "[0]")) name = StringTools.replace(name, "[0]", ""); 
+		__values.resize(0);
 
-			uniformCache.set(name, {
-				location: cast location,
-				type: info.type,
-				size: info.size
+		for(u in program.uniforms) {
+			var size = u.size * u.registers;
+			var values:FoxUniformValues = {
+				uniform: FoxRenderer.getUniform(u.register, BGFXUniformType.VEC4, size),
+				data: new Float32Array(size * 4),
+				size: size,
+				dirty: true
+			};
+			__values.push(values);
+
+			inline function add(name:String, size:Int, offset:Int) uniformCache.set(name, {
+				type: getType(u.type),
+				size: size,
+				values: values,
+				offset: offset,
+				columns: u.registers,
+				rows: getRows(u.type)
 			});
+			// Same names as OpenGL
+			if(u.field == null) add(u.name, u.size, 0);
+			else if(!u.isArray) add('${u.name}.${u.field}', 1, 0);
+			else for(i in 0...u.size) add('${u.name}[$i].${u.field}', 1, i * u.registers * 4);
 		}
-		
-		attribIdx.position = gl.getAttribLocation(glProgram, "foxlite_Position");
-		attribIdx.texCoord = gl.getAttribLocation(glProgram, "foxlite_TexCoord");
-		attribIdx.normal = gl.getAttribLocation(glProgram, "foxlite_Normal");
-		attribIdx.tangent = gl.getAttribLocation(glProgram, "foxlite_Tangent");
-		attribIdx.color = gl.getAttribLocation(glProgram, "foxlite_Color");
-		attribIdx.boneWeight = gl.getAttribLocation(glProgram, "foxlite_BoneWeight");
-		attribIdx.boneIndex = gl.getAttribLocation(glProgram, "foxlite_BoneIndex");
-		attribIdx.instanceData = gl.getAttribLocation(glProgram, "foxlite_InstanceData");
-		__uSkinnedLocation = uniformCache.get("uSkinned")?.location ?? -1;
-		__uInstancedLocation = uniformCache.get("uInstanced")?.location ?? -1;
-		// Bone data
-		__bonesDataLocation = uniformCache.get("BONESDATA")?.location ?? -1;
-		__bonesDataSizeLocation = uniformCache.get("BONESDATA_TWIDTH")?.location ?? -1;
-		__prevBonesDataLocation = uniformCache.get("PREV_BONESDATA")?.location ?? -1;
+		for(s in program.samplers)
+			uniformCache.set(s.name, {type: UType.SAMPLER_2D, size: 1, values: null, offset: 0, columns: 0, rows: 0});
+
+		__isSkinned = uniformCache.exists("uSkinned");
+		__isInstanced = uniformCache.exists("uInstanced");
 
 		__hasLights = uniformCache.exists("lightCount") && (
 				      uniformCache.exists("directionalLights[0].color")
@@ -364,43 +322,62 @@ class FoxShader {
 				   || uniformCache.exists("areaLights[0].color"));
 	}
 
+	static function getType(type:String):Int {
+		return switch(type) {
+			case "vec2": UType.FLOAT_VEC2;
+			case "vec3": UType.FLOAT_VEC3;
+			case "vec4": UType.FLOAT_VEC4;
+			case "mat2": UType.FLOAT_MAT2;
+			case "mat3": UType.FLOAT_MAT3;
+			case "mat4": UType.FLOAT_MAT4;
+			case "int", "uint": UType.INT;
+			case "ivec2", "uvec2": UType.INT_VEC2;
+			case "ivec3", "uvec3": UType.INT_VEC3;
+			case "ivec4", "uvec4": UType.INT_VEC4;
+			case "bool": UType.BOOL;
+			case "bvec2": UType.BOOL_VEC2;
+			case "bvec3": UType.BOOL_VEC3;
+			case "bvec4": UType.BOOL_VEC4;
+			default: UType.FLOAT;
+		}
+	}
+
+	static function getRows(type:String):Int {
+		return switch(type.charAt(type.length - 1)) {
+			case "2": 2;
+			case "3": 3;
+			case "4": 4;
+			default: 1;
+		}
+	}
+
 	/**
-	* Handy little function to combine different fragment and vertex programs from two different shaders into one
-	* without recompiling sources!
-	* 
-	* __Note:__ since this shader uses programs from other shaders, `destroy()` won't delete the program on the GPU
-	* and destroying `shaderA` or `shaderB` will cause issues when trying to use this shader
-	* So make sure to use it carefully.
+		Gives the values of this shader to bgfx for the next draw
+	**/
+	public function __submitUniforms() {
+		var bgfx = context.bgfx;
+		var frame = context.__frameId;
+		for(values in __values) {
+			var uniform = values.uniform;
+			if(!values.dirty && uniform.owner == values && uniform.frame == frame) continue;
+			bgfx.setUniform(uniform.handle, values.data, values.size);
+			uniform.owner = values;
+			uniform.frame = frame;
+			values.dirty = false;
+		}
+	}
+
+	/**
+	* Handy little function to combine the fragment and vertex sources from two different shaders into one.
 	*
 	* The result object contains the __frag__ from `shaderA` and the __vert__ from `shaderB`.
 	*/
 	public static function combine(shaderA:FoxShader, shaderB:FoxShader):FoxShader {
-		var context = FoxRenderer.getContext();
-		var gl = context.gl;
-
-		var glProgram = gl.createProgram();
-		var glShadowProgram = gl.createProgram();
-
-		// Link shaders
-		gl.attachShader(glProgram, shaderA.program.glFragmentShader);
-		gl.attachShader(glProgram, shaderB.program.glVertexShader);
-		gl.linkProgram(glProgram);
-
-		gl.linkProgram(glShadowProgram);
-
 		var shader = new FoxShader();
 		shader.__fragSource = shaderA.__fragSource;
 		shader.__vertSource = shaderB.__vertSource;
-		shader.__isCombined = true;
+		shader.__needsCompiling = true;
 		shader.shadow = shaderB.shadow; // Use vertex shadow program
-
-		shader.program = {
-			glProgram: glProgram, 
-			glFragmentShader: shaderA.program.glVertexShader,
-			glVertexShader: shaderB.program.glVertexShader
-		};
-		shader.initCache();
-
 		return shader;
 	}
 
@@ -431,9 +408,6 @@ class FoxShader {
 		Recompiles this shader using the cached `vert` and `frag` sources.
 
 		Optionally you can provide a new shader flags array.
-
-		__Note:__ If this shader is a combined shader (check `combine()` for details),
-		a new shader will be created and `this` will be marked as not combined.
 	**/
 	public function recompile(?flags:Array<String>) {
 		if(flags == null) flags = FoxShader.sanitizeFlags(shaderDefines);
@@ -462,35 +436,43 @@ class FoxShader {
 		}
 	}
 
-	public inline function getVertexShaderLog():String {
-		return gl.getShaderInfoLog(program.glVertexShader);
-	}
-
-	public inline function getFragmentShaderLog():String {
-		return gl.getShaderInfoLog(program.glFragmentShader);
-	}
-	
 	/*
 	* Setting values:
-	* The function will switch the program in order to access its uniforms and state
-	* It won't recover the state, that's up to the material to handle
+	* They are kept in the shader until something is drawn with it
 	* These functions are intended to be used outside any drawing pipeline
 	*/
 
-	public function setFloat(name:String, value:Float):Void {
-		var data = uniformCache.get(name);
-		if(data != null) {
-			FoxRenderer.useShader(this);
-			gl.uniform1f(cast data.location, value);
+	inline function setValue(u:FoxUniformCache, index:Int, value:Float) {
+		var values = u.values;
+		if(values.data[u.offset + index] != value) {
+			values.data[u.offset + index] = value;
+			values.dirty = true;
 		}
 	}
 
-	public function setInt(name:String, value:Int):Void {
-		var data = uniformCache.get(name);
-		if(data != null) {
-			FoxRenderer.useShader(this);
-			gl.uniform1i(cast data.location, value);
+	inline function getUniform(name:String):FoxUniformCache {
+		var u = uniformCache.get(name);
+		return u?.values == null ? null : u;
+	}
+
+	inline function setValues(name:String, length:Int, get:Int->Float) {
+		var u = getUniform(name);
+		if(u != null) {
+			var i = 0;
+			for(column in 0...u.size * u.columns) for(row in 0...u.rows) {
+				if(i < length) setValue(u, column * 4 + row, get(i));
+				i++;
+			}
 		}
+	}
+
+	public function setFloat(name:String, value:Float):Void {
+		var u = getUniform(name);
+		if(u != null) setValue(u, 0, value);
+	}
+
+	public function setInt(name:String, value:Int):Void {
+		setFloat(name, value);
 	}
 
 	public inline function setBool(name:String, value:Bool):Void {
@@ -500,138 +482,62 @@ class FoxShader {
 	public function setSampler2D(name:String, value:FoxTexture):Void {
 		if(value == null) textureInput.remove(name);
 		// There's no direct input to the shader, so this will be read when rendering
-		var data = uniformCache.get(name);
-		if(data == null) return;
+		if(!uniformCache.exists(name)) return;
 		if(textureInput.exists(name)) textureInput.get(name).value = value;
-		else textureInput.set(name, {
-			location: data.location,
-			value: value
-		});
+		else textureInput.set(name, {value: value});
 	}
 
 	// Inputs: float, vec2, vec3, vec4, mat2, mat3, mat4 and uniform arrays
 	public function setFloatArray(name:String, values:Array<Float>):Void {
-		var data = uniformCache.get(name);
-		if(data == null) return;
-		FoxRenderer.useShader(this);
-		
-		if(data.size == 1) {
-			switch(data.type) {
-				case UType.FLOAT: gl.uniform1f(cast data.location, values[0]); // Use setFloat() for this
-				case UType.FLOAT_VEC2: gl.uniform2f(cast data.location, values[0], values[1]);
-				case UType.FLOAT_VEC3: gl.uniform3f(cast data.location, values[0], values[1], values[2]);
-				case UType.FLOAT_VEC4: gl.uniform4f(cast data.location, values[0], values[1], values[2], values[3]);
-				case UType.FLOAT_MAT2: gl.uniformMatrix2fv(cast data.location, false, Float32BufferCache.get(values));
-				case UType.FLOAT_MAT3: gl.uniformMatrix3fv(cast data.location, false, Float32BufferCache.get(values));
-				case UType.FLOAT_MAT4: gl.uniformMatrix4fv(cast data.location, false, Float32BufferCache.get(values));
-			}
-		}
-		else {
-			var buffer = Float32BufferCache.get(values);
-			switch(data.type) {
-				case UType.FLOAT: 	   gl.uniform1fv(cast data.location, buffer);
-				case UType.FLOAT_VEC2: gl.uniform2fv(cast data.location, buffer);
-				case UType.FLOAT_VEC3: gl.uniform3fv(cast data.location, buffer);
-				case UType.FLOAT_VEC4: gl.uniform4fv(cast data.location, buffer);
-				case UType.FLOAT_MAT2: gl.uniformMatrix2fv(cast data.location, false, buffer);
-				case UType.FLOAT_MAT3: gl.uniformMatrix3fv(cast data.location, false, buffer);
-				case UType.FLOAT_MAT4: gl.uniformMatrix4fv(cast data.location, false, buffer);
-			}
-		}
+		setValues(name, values.length, i -> values[i]);
 	}
 
 	// Inputs: int, ivec2, ivec3, ivec4, and bvec variations too, including uniform arrays
 	public function setIntArray(name:String, values:Array<Int>):Void {
-		var data = uniformCache.get(name);
-		if(data == null) return;
-		FoxRenderer.useShader(this);
-
-		if(data.size == 1) {
-			switch(data.type) {
-				case UType.INT, UType.BOOL: 		  gl.uniform1i(cast data.location, values[0]); // Use setInt() for this
-				case UType.INT_VEC2, UType.BOOL_VEC2: gl.uniform2i(cast data.location, values[0], values[1]);
-				case UType.INT_VEC3, UType.BOOL_VEC3: gl.uniform3i(cast data.location, values[0], values[1], values[2]);
-				case UType.INT_VEC4, UType.BOOL_VEC4: gl.uniform4i(cast data.location, values[0], values[1], values[2], values[3]);
-			}
-		}
-		else {
-			var buffer = Int32BufferCache.get(values);
-			switch(data.type) {
-				case UType.INT, UType.BOOL: 		  gl.uniform1iv(cast data.location, buffer);
-				case UType.INT_VEC2, UType.BOOL_VEC2: gl.uniform2iv(cast data.location, buffer);
-				case UType.INT_VEC3, UType.BOOL_VEC3: gl.uniform3iv(cast data.location, buffer);
-				case UType.INT_VEC4, UType.BOOL_VEC4: gl.uniform4iv(cast data.location, buffer);
-			}
-		}
+		setValues(name, values.length, i -> values[i]);
 	}
 
 	// For: bool, bvec2, bvec3, bvec4
-	public inline function setBoolArray(name:String, values:Array<Bool>):Void {
-		setIntArray(name, cast values);
+	public function setBoolArray(name:String, values:Array<Bool>):Void {
+		setValues(name, values.length, i -> values[i] ? 1 : 0);
 	}
 
 	// Vector and Matrix variations
 
 	public function setVector2(name:String, v:Vector2):Void {
-		var location = uniformCache.get(name)?.location;
-		if(location != null) {
-			FoxRenderer.useShader(this);
-			gl.uniform2f(cast location, v.x, v.y);
-		}
+		var u = getUniform(name);
+		if(u == null) return;
+		setValue(u, 0, v.x);
+		setValue(u, 1, v.y);
 	}
 
 	public function setVector3(name:String, v:Vector3D):Void {
-		var location = uniformCache.get(name)?.location;
-		if(location != null) {
-			FoxRenderer.useShader(this);
-			gl.uniform3f(cast location, v.x, v.y, v.z);
-		}
+		var u = getUniform(name);
+		if(u == null) return;
+		setValue(u, 0, v.x);
+		setValue(u, 1, v.y);
+		setValue(u, 2, v.z);
 	}
 
 	public function setVector4(name:String, v:Dynamic):Void {
-		var location = uniformCache.get(name)?.location;
-		if(location != null) {
-			FoxRenderer.useShader(this);
-			gl.uniform4f(cast location, v.x, v.y, v.z, v.w);
-		}
+		var u = getUniform(name);
+		if(u == null) return;
+		setValue(u, 0, v.x);
+		setValue(u, 1, v.y);
+		setValue(u, 2, v.z);
+		setValue(u, 3, v.w);
 	}
+
 	public function setMatrix4(name:String, value:Matrix3D):Void {
-		var location = uniformCache.get(name)?.location;
-		if(location != null) {
-			FoxRenderer.useShader(this);
-			for(i in 0...16) __tmpMatrix[i] = value.rawData.__array[i];
-			gl.uniformMatrix4fv(cast location, false, __tmpMatrix);
-		}
+		setValues(name, 16, i -> value.rawData.__array[i]);
 	}
 
-	public inline function setMatrix4Array_Raw(name:String, value:Float32Array) {
-		var data = uniformCache.get(name);
-		if(data == null) return;
-		FoxRenderer.useShader(this);
-		gl.uniformMatrix4fv(cast data.location, false, value);
-	}
-
-	public inline function getGLProgram() {
-		return program?.glProgram;
-	}
-
-	public inline function getGLShadowProgram() {
-		return shadow?.program?.glProgram;
+	public function setMatrix4Array_Raw(name:String, value:Float32Array) {
+		setValues(name, value.length, i -> value[i]);
 	}
 
 	public function disposeProgram() {
-		if(program != null) {
-			if(!__isCombined) {
-				GL.deleteProgram(program.glProgram);
-				GL.deleteShader(program.glFragmentShader);
-				GL.deleteShader(program.glVertexShader);
-			}
-			else {
-				program.glProgram = null;
-				program.glFragmentShader = null;
-				program.glVertexShader = null;
-			}
-		}
+		if(program != null && !__isCombined) context.bgfx.destroyProgram(program.program);
 		program = null;
 		shadow?.disposeProgram();
 	}

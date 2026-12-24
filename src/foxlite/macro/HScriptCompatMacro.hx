@@ -21,8 +21,13 @@ class HScriptCompatMacro {
 	public static function privateAccess() {
 		for(target in [
 			"openfl.display3D.Context3D",
+			"openfl.display3D.Context3DState",
+			"openfl.display3D._internal.Context3DState",
 			"openfl.display3D.Program3D",
+			"openfl.display3D.backends.bgfx.BGFXContext3D",
 			"openfl.display3D.textures.TextureBase",
+			"openfl.display3D.textures.Texture",
+			"openfl.display3D.textures.CubeTexture",
 			"openfl.display.BitmapData",
 			"openfl.display.ShaderParameter"
 		]) {
