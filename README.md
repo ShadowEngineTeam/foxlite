@@ -1,5 +1,5 @@
 <p width="100%" align="center">
-<img src="https://github.com/CodenameCrew/cne-foxlite/blob/master/assets/images/puplite.gif?raw=true" width="512" />
+<img src="assets/images/foxlite.png" alt="Foxlite logo" width="512" />
 </p>
 
 Foxlite is a hardware-accelerated 3D renderer made in Haxe that aims to leverage Flixel's and Lime's capabilities to beyond what's intended.
@@ -73,7 +73,7 @@ Install it via haxelib:
 
 ```bash
 
-haxelib install foxlite
+haxelib git foxlite https://github.com/ShadowEngineTeam/foxlite
 
 ```
 
@@ -93,8 +93,6 @@ On your `Project.xml`, under `<project>` add this line:
 Currently, there's not a lot of guides because I'm the only one developing this focusing more on the code, but people have made some to help you get started.
 
 - Check this small guide adapted by [@clairedeluneee](https://github.com/clairedeluneee)! https://github.com/clairedeluneee/codename-website/blob/upstream-reformat/wiki/modding/advanced/3d/index.md
-
-- You can check the [Codename Engine discord server](https://discord.com/invite/D7ZqGtbqtE), we're mostly active there 
 
 Also check out the [API Docs!](https://dwdvil.github.io/foxlite-api-docs/)
   
