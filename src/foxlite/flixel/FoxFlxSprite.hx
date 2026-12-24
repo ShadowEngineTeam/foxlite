@@ -50,7 +50,6 @@ class FoxFlxSprite extends FoxModel {
 	var __prevFrame:String = "null";
 	var __prevRect:FlxRect;
 	var __prevBitmap:BitmapData = null;
-	var __recalculateBounds:Bool = true;
 
 	/**
 		A matrix that's used to store flixel frame offsets (if present)
@@ -186,10 +185,9 @@ class FoxFlxSprite extends FoxModel {
 			
 			mesh.updateBufferRaw(FoxVertexBufferType.VERTICES, verticesRaw);
 		}
-		if(__recalculateBounds) {
-			mesh.calculateBounds(verticesRaw); // For frustum culling
-			__recalculateBounds = false;
-		}
+		// For frustum culling, each frame has its own size and offset
+		mesh.calculateBounds(verticesRaw);
+		buildMeshBoundsCache();
 	}
 
 	public override function update(dt) {
@@ -238,7 +236,6 @@ class FoxFlxSprite extends FoxModel {
 		if(__prevBitmap != tex) {
 			material.textures.get("bitmap")?.take(tex);
 			__prevBitmap = tex;
-			__recalculateBounds = true;
 		}
 
 		if(useColorTransform) {

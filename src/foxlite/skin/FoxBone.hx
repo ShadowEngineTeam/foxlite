@@ -25,6 +25,11 @@ class FoxBone extends FoxObject {
 		Currently, this is purely informational.
 	**/
 	public var parentIndex:Int = -1;
+
+	/**
+		From the rest pose to the current one, what the vertices of this bone are moved by.
+	**/
+	public var skinTransform:Matrix3D = new Matrix3D();
 	
 	/**
 		Creates a new bone for an armature.

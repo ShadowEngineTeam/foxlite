@@ -43,6 +43,11 @@ class FoxLoaderUtil {
 		return PathsClass.getPath('shaders/$name.frag');
 	}
 
+	public static dynamic function shaderCode(name:String):String {
+		if(FoxLoaderUtil.PathsClass == null) return 'assets/shaders/$name.glsl';
+		return PathsClass.getPath('shaders/$name.glsl');
+	}
+
 	public static dynamic function shaderIncludeRoot(name:String):String {
 		return 'shaders/$name';
 	}

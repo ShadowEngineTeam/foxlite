@@ -139,7 +139,7 @@ class FoxObjectGroup extends FoxObject {
 	}
 
 	public override function pushDrawData(scene:FoxScene) {
-		for(m in members) if(m != null && m.isVisible()) m.pushDrawData(scene);
+		for(m in members) if(m != null && m.visible) m.pushDrawData(scene); // Render passes skip the culled ones
 	}
 
 	/**

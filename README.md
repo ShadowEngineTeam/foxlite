@@ -32,14 +32,12 @@ Many things can change throughout its lifecycle, many things are way too simple 
 - [ ] Use a general texture projector system for shadows (reduces varying count for old GPUs)
 - [x] LOD system (tessellation is not available, so it has to be done manually)
 
-	- Note: Currently, you need to supply your own LODs
+	- `model.generateLods()` makes them and uses them by how big the model is on the screen, you can also supply your own
 - [ ] Shape keys support for gltf models
-- [x] ~~Simplify custom shaders (QOL improvements like function overriding)~~
+- [x] Simplify custom shaders (QOL improvements like function overriding)
 
-	- Note: This is probably going to be delayed, don't feel like making a glsl assembler for now.
-- [x] (80% DONE) Frustum culling
-
-	- Note: Two optimizations i'd like to add: BVH and threaded culling before i consider this complete.
+	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Custom shaders](#custom-shaders)
+- [x] Frustum culling
 - [⏳] (WIP) Physics engine implementation (considered: [box3d](https://github.com/erincatto/box3d))
 - [ ] Away3D's AWD1/2 models support
 - [ ] Foxlite Godot export plugin
@@ -96,6 +94,24 @@ Currently, there's not a lot of guides because I'm the only one developing this 
 
 Also check out the [API Docs!](https://dwdvil.github.io/foxlite-api-docs/)
   
+
+### Custom shaders
+
+Put this in `assets/shaders/wave.glsl` and use it with `FoxMaterial.createCustom("wave")`. Lights, shadows, skinning and instancing keep working, and both functions are optional:
+
+```glsl
+uniform float time; // material.params.set("time", 1.0)
+
+void vertex(inout FoxVertex v) {
+	v.position.y += sin(v.position.x + time); // Also normal, uv and color
+}
+
+void fragment(inout FoxSurface s) {
+	s.color.rgb *= vec3(s.uv, 1.0); // Also normal, roughness, metallic, specular and emission
+}
+```
+
+Add `#pragma base foxlite/minimal` if it doesn't need lights. If `vertex` moves the mesh far, increase the `cullMargin` of the model.
 
 ## Setting up for Haxelib (dev)
 

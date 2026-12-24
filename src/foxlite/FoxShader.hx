@@ -71,6 +71,7 @@ class FoxShader {
 	public inline static final SKY:String = "foxlite/sky_panorama";
 
 	public inline static final PRAGMA_FOXFLAGS = "#pragma foxflags";
+	public inline static final PRAGMA_FOXCODE = "#pragma foxcode";
 	public inline static final PRAGMA_SHADOW_PROGRAM = "#pragma shadow_program_check";
 	public static var GLOBAL_FLAGS:Array<String> = [];
 
@@ -98,6 +99,11 @@ class FoxShader {
 	public var __isInstanced:Bool = false;
 
 	public var __hasLights:Bool = false;
+
+	/**
+		If its meshes always look at the camera
+	**/
+	public var __isBillboard:Bool = false;
 
 	/**
 		If the program is from another shader
@@ -159,6 +165,7 @@ class FoxShader {
 		frag = StringTools.replace(frag, PRAGMA_FOXFLAGS, fragmentID + defs);
 			
 		for(flag in flags) if(!shader.shaderDefines.contains(flag)) shader.shaderDefines.push(flag);
+		shader.__isBillboard = flags.contains("BILLBOARD") || flags.contains("BILLBOARD_Y");
 
 		// Save sources
 		// TODO: Save original sources somewhere, so recompile() actually works
@@ -178,6 +185,74 @@ class FoxShader {
 		return shader;
 	}
 
+	/**
+		Makes a shader from a single code that only has what's different from another one, everything else (lights, shadows,
+		skinning, instancing...) keeps working. It can have any of these functions, and its own uniforms and varyings:
+
+		```glsl
+		uniform float time;
+
+		void vertex(inout FoxVertex v) {
+			v.position.y += sin(v.position.x + time); // Also `normal`, `uv` and `color`
+		}
+
+		void fragment(inout FoxSurface s) {
+			s.color.rgb *= vec3(s.uv, 1.0); // Also `normal`, `roughness`, `metallic`, `specular` and `emission`
+		}
+		```
+
+		Files can be used too: `fromAsset("wave")` loads `shaders/wave.glsl` if there's no `wave.vert` and `wave.frag`.
+
+		@param base The shader to change, `BASIC` or `MINIMAL`. It can also be in the code: `#pragma base foxlite/minimal`.
+		`MINIMAL` only uses the `color` and `emission` of a surface.
+	**/
+	public static function fromCode(code:String, ?flags:Array<String>, ?base:String, ?output:FoxShader):FoxShader {
+		var comments = new EReg("/\\*[\\s\\S]*?\\*/|//[^\n]*", "g");
+		code = comments.replace(code, "");
+
+		var pragmaBase = new EReg("#pragma\\s+base\\s+(\\S+)", "");
+		if(pragmaBase.match(code)) {
+			base ??= pragmaBase.matched(1);
+			code = pragmaBase.replace(code, "");
+		}
+		base ??= BASIC;
+
+		var vert = FoxLoaderUtil.shaderVert(base), frag = FoxLoaderUtil.shaderFrag(base);
+		if(!Assets.exists(vert) || !Assets.exists(frag)) {
+			FoxLog.warning('FoxShader', 'Base shader not found: $base');
+			return null;
+		}
+		return FoxShader.fromSources(
+			addCode(Assets.getText(vert), code, "vertex", "fragment", "FOX_VERTEX"),
+			addCode(Assets.getText(frag), code, "fragment", "vertex", "FOX_FRAGMENT"),
+			flags, output);
+	}
+
+	static function addCode(source:String, code:String, own:String, other:String, define:String):String {
+		// The function of the other stage uses things that this one doesn't have
+		var start = findFunction(code, other);
+		if(start != -1) {
+			var end = code.indexOf("{", start), depth = 0;
+			while(end != -1 && end < code.length) {
+				var char = code.charAt(end++);
+				if(char == "{") depth++;
+				else if(char == "}" && --depth == 0) break;
+			}
+			if(end != -1) code = code.substr(0, start) + code.substr(end);
+		}
+		source = FoxShader.processIncludes(source);
+		if(source.indexOf(PRAGMA_FOXCODE) == -1) FoxLog.warning('FoxShader', 'The base shader has no "$PRAGMA_FOXCODE"');
+		var parts = source.split(PRAGMA_FOXCODE);
+		// What it includes has to be after the flags too, but the define goes with them
+		return StringTools.replace(parts.shift(), PRAGMA_FOXFLAGS, PRAGMA_FOXFLAGS + (findFunction(code, own) != -1 ? '\n#define $define' : ""))
+			+ (parts.length > 0 ? code + parts.join("") : "");
+	}
+
+	static function findFunction(code:String, name:String):Int {
+		var declaration = new EReg('\\bvoid\\s+$name\\s*\\(', "");
+		return declaration.match(code) ? declaration.matchedPos().pos : -1;
+	}
+
 	// TODO: Test further if this code doesn't give any errors/softlocks
 	public static function processIncludes(source:String):String {
 		var includes = new EReg('((\\/\\/|\\/\\*|\\*)\\s*)*#include\\s+["\'`](.+)["\'`]', "i"); 
@@ -188,7 +263,7 @@ class FoxShader {
 			var file = includes.matched(3);
 
 			// Skip if we already included it
-			if(list.contains(file)) {
+			if(list.contains(file) || source.indexOf('#pragma include(${includeName(file)})') != -1) {
 				source = includes.replace(source, "");
 				continue;
 			}
@@ -218,16 +293,18 @@ class FoxShader {
 				else { 
 					// If using main sources as include, remove version pragmas
 					cache = pragmaOGLInc.replace(cache, "");
-					cache = '#pragma include(${
-						// replace this with smth better eventually
-						StringTools.replace(StringTools.replace(file, ".", "__"), "/", "#")
-					})\n$cache\n#pragma endinclude()';
+					cache = '#pragma include(${includeName(file)})\n$cache\n#pragma endinclude()';
 					FoxCache.shaderIncludes().set(incPath, cache);
 				}
 			}
 			source = includes.replace(source, cache);
 		}
 		return source;
+	}
+
+	// replace this with smth better eventually
+	static function includeName(file:String):String {
+		return StringTools.replace(StringTools.replace(file, ".", "__"), "/", "#");
 	}
 
 	public static function fromAsset(name:String, ?flagsDefs:Array<String>):FoxShader {
@@ -241,7 +318,16 @@ class FoxShader {
 		
 		var vert:String = FoxLoaderUtil.shaderVert(name);
 		var frag:String = FoxLoaderUtil.shaderFrag(name);
-		
+
+		var code:String = FoxLoaderUtil.shaderCode(name);
+		if(!Assets.exists(vert) && !Assets.exists(frag) && Assets.exists(code)) {
+			var shader = new FoxShader();
+			shader.assetsKey = name;
+			if(FoxShader.fromCode(Assets.getText(code), flags, null, shader) == null) return null;
+			FoxCache.shaders().set(name + defHash, shader);
+			return shader;
+		}
+
 		if(Assets.exists(vert)) vert = Assets.getText(vert);
 		else {
 			FoxLog.warning('FoxShader', 'Vertex source not found for $vert');

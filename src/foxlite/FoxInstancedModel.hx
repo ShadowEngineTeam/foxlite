@@ -188,6 +188,8 @@ class FoxInstancedModel extends FoxModel {
 		if(instanceCount > 0) FoxRenderer.drawMeshInstanced(context, mesh, shader, instanceCount, instanceData, curLod);
 	}
 
+	override function updateLod(camera:FoxCamera, distance:Float) {}
+
 	public override function isInstanced() {
 		return true;
 	}

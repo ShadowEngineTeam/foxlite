@@ -14,6 +14,9 @@
 #include "foxlite/inc/motionvectors.glsl"
 #endif
 
+#include "foxlite/inc/hooks.glsl"
+#pragma foxcode
+
 //////////////////////////// VERTEX SHADER ////////////////////////////
 #ifdef VERTEX
 
@@ -91,10 +94,20 @@ void mainVert_basic(void)
 	mat4 invfmodelView = fusedInverseTranspose(fmodelView);
 	
 	vec4 localPosition = vec4(foxlite_Position.xyz, 1.0);
+	vec3 localNormal = foxlite_Normal;
+	#ifdef FOX_VERTEX
+	FoxVertex foxVertex = FoxVertex(localPosition.xyz, localNormal, foxlite_TexCoordv, foxlite_Colorv);
+	vertex(foxVertex);
+	localPosition.xyz = foxVertex.position;
+	localNormal = foxVertex.normal;
+	foxlite_TexCoordv = foxVertex.uv;
+	foxlite_Colorv = foxVertex.color;
+	#endif
+
 	vec4 worldPosition = worldTransform * localPosition;
 	viewPosition = fmodelView * localPosition;
 
-	modelViewNormal = normalize(basis(invfmodelView) * foxlite_Normal);
+	modelViewNormal = normalize(basis(invfmodelView) * localNormal);
 
 	#ifdef NORMAL_MAP
 	vec3 tangentView = normalize(basis(invfmodelView) * foxlite_Tangent.xyz);
@@ -189,11 +202,59 @@ void mainFrag_basic() {
 	#endif
 	albedo *= foxlite_Colorv;
 	
-	#if !defined(NO_ALPHA_SCISSOR) && !(defined(ALPHA_DITHER) || defined(ALPHA_DITHER_FAST))
-	if(albedo.a < alphaScissor) discard; // Alpha cutout (disabled when alpha dithering is enabled)
-	#endif
 	#else
 	vec4 albedo = foxlite_Colorv;
+	#endif
+
+	vec3 normalView = modelViewNormal;
+
+	#ifdef NORMAL_MAP
+		vec3 tangentNormal = texture2D(normalMap, foxlite_TexCoordv).xyz * 2.0 - 1.0;
+		normalView = normalize(TBN * tangentNormal);
+	#endif
+		
+	#ifdef ORM_MAP
+		vec3 specular   = uSpecular;
+		float roughness = uRoughness;
+		float metallic  = uMetallic;
+
+		// From the glTF 2.0 spec
+		vec4 ormData = texture2D(ormMap, foxlite_TexCoordv);
+		float ao   = ormData.r + step(ormData.r, 0.0);
+		roughness *= ormData.g;
+		metallic  *= ormData.b;
+	#elif defined(FOX_FRAGMENT)
+		vec3 specular   = uSpecular;
+		float roughness = uRoughness;
+		float metallic  = uMetallic;
+		const float ao = 1.0;
+	#else
+		// const uniform hack for GLES
+		#define specular uSpecular
+		#define roughness uRoughness
+		#define metallic uMetallic
+		const float ao = 1.0;
+	#endif
+
+	#ifdef EMISSIVE_MAP
+	vec3 emission = uEmissive * texture2D(emissiveMap, foxlite_TexCoordv).rgb;
+	#else
+	vec3 emission = uEmissive;
+	#endif
+
+	#ifdef FOX_FRAGMENT
+	FoxSurface surface = FoxSurface(albedo, normalView, foxlite_TexCoordv, roughness, metallic, specular, emission);
+	fragment(surface);
+	albedo = surface.color;
+	normalView = surface.normal;
+	roughness = surface.roughness;
+	metallic = surface.metallic;
+	specular = surface.specular;
+	emission = surface.emission;
+	#endif
+
+	#if !defined(SOLID) && !defined(NO_ALPHA_SCISSOR) && !(defined(ALPHA_DITHER) || defined(ALPHA_DITHER_FAST))
+	if(albedo.a < alphaScissor) discard; // Alpha cutout (disabled when alpha dithering is enabled)
 	#endif
 
 	#if defined(ALPHA_DITHER) || defined(ALPHA_DITHER_FAST)
@@ -206,8 +267,6 @@ void mainFrag_basic() {
 	gl_FragData[0] = albedo;
 	return;
 	#endif
-
-	vec3 normalView = modelViewNormal;
 
 	#ifndef VERTEX_LIGHTING
 
@@ -225,29 +284,6 @@ void mainFrag_basic() {
 	#endif
 
 	//if(fogStrength < 1.0) { // Fog occlusion, prevents expensive calculations on fully fog-occluded pixels.
-	#ifdef NORMAL_MAP
-		vec3 tangentNormal = texture2D(normalMap, foxlite_TexCoordv).xyz * 2.0 - 1.0;
-		normalView = normalize(TBN * tangentNormal);
-	#endif
-		
-	#ifdef ORM_MAP
-		vec3 specular   = uSpecular;
-		float roughness = uRoughness;
-		float metallic  = uMetallic;
-
-		// From the glTF 2.0 spec
-		vec4 ormData = texture2D(ormMap, foxlite_TexCoordv);
-		float ao   = ormData.r + step(ormData.r, 0.0);
-		roughness *= ormData.g;
-		metallic  *= ormData.b;
-	#else
-		// const uniform hack for GLES
-		#define specular uSpecular
-		#define roughness uRoughness
-		#define metallic uMetallic
-		const float ao = 1.0;
-	#endif
-
 	#ifndef UNSHADED
 	float shininess = max((1.0 - roughness) * (1.0 - roughness) * 256.0, 1.0);
 	albedo.rgb = light(albedo.rgb, -normalView, viewPosition.xyz, specular, shininess);
@@ -293,13 +329,7 @@ void mainFrag_basic() {
 	#endif
 	#endif
 
-	#ifdef EMISSIVE_MAP
-	vec3 emission = uEmissive * texture2D(emissiveMap, foxlite_TexCoordv).rgb;
 	albedo.rgb += emission;
-	#else
-	#define emission uEmissive;
-	albedo.rgb += uEmissive;
-	#endif
 
 	gl_FragData[0] = albedo;
 	

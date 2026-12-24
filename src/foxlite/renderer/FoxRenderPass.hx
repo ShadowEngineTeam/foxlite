@@ -23,6 +23,8 @@ import Reflect;
 import foxlite.FoxCamera;
 import foxlite.FoxLayer;
 import foxlite.FoxShader;
+import foxlite.culling.BoundingBox;
+import foxlite.culling.FrustumPlanes;
 import foxlite.lights.FoxBaseLight;
 import foxlite.lights.FoxLightData;
 import foxlite.lights.FoxLightType;
@@ -112,7 +114,8 @@ class FoxRenderPass {
 	// Holder value for iResolution uniform
 	var iResolution:Vector2 = new Vector2();
 
-	var shadowNode = new FoxDrawTreeNode(null);
+	var visibleNode = new FoxDrawTreeNode(null);
+	var lightPlanes = new FrustumPlanes();
 
 	public var onPrePass:FlxTypedSignalImpl<()->Void> = new FlxTypedSignalImpl();
 	public var onPostPass:FlxTypedSignalImpl<()->Void> = new FlxTypedSignalImpl();
@@ -160,6 +163,8 @@ class FoxRenderPass {
 			var tree = drawGroups[g];
 			if(tree == null) continue;
 			for(data in tree) { // in-order
+				if(!filter(data, m -> !m.culled && visibilityLayers & m.layers != 0)) continue;
+
 				var mat = material ?? data.material ?? FoxRenderer.MISSING_MATERIAL;
 				var matShader = shader ?? mat.shader ?? FoxRenderer.MISSING_SHADER;
 
@@ -184,7 +189,7 @@ class FoxRenderPass {
 				matShader.setMatrix4("invView", camera.__invViewMatrix);
 				if(FoxRenderer.calculateMotionVectors) matShader.setMatrix4("prevView", camera.__prevViewMatrix);
 
-				render(data, matShader, visibilityLayers);
+				render(visibleNode, matShader, visibilityLayers);
 			}
 		}
 
@@ -210,15 +215,16 @@ class FoxRenderPass {
 		FoxRenderer.setViewport(Std.int(__shadowMapRegion.x), Std.int(__shadowMapRegion.y), Std.int(__shadowMapRegion.width), Std.int(__shadowMapRegion.height));
 
 		var viewMatrix = light.viewMatrix;
+		lightPlanes.fromProjection(light.projectionMatrix);
 
 		for(g in groups) {
 			for(data in drawGroups[g]) {
 				var mat = data.material ?? FoxRenderer.MISSING_MATERIAL;
 				if(!mat.depthTest) continue; // Skip non-depth tested meshes
 
-				// Filter by models that can cast shadows, skip if none
-				var shadowModels = data.models.filter(f -> f.castShadows);
-				if(shadowModels.length == 0) continue;
+				// Filter by models that can cast shadows and the light can see, even if the camera can't
+				if(!filter(data, m -> m.castShadows && visibilityLayers & m.layers != 0 && (!m.frustumCulling || !m.hasBounds
+					|| lightPlanes.overlapsBox(m.worldBounds.getTransformed(viewMatrix, BoundingBox.__tempBounds2))))) continue;
 
 				var matShader = shader ?? mat.shader ?? FoxRenderer.MISSING_SHADER;
 
@@ -233,15 +239,11 @@ class FoxRenderPass {
 
 				FoxRenderer.useMaterialForShadow(context, mat, matShader);
 				
-				shadowNode.material = data.material;
-				shadowNode.meshes = data.meshes;
-				shadowNode.models = shadowModels;
-				
 				// Render from the perspective of the light source
 				matShader.setMatrix4("projection", light.projectionMatrix);
 				matShader.setMatrix4("view", viewMatrix);
 				
-				render(shadowNode, matShader, visibilityLayers);
+				render(visibleNode, matShader, visibilityLayers);
 			}
 		}
 		onShadowPostPass.dispatch();
@@ -267,6 +269,25 @@ class FoxRenderPass {
 			// and texture arrays aren't available in GLSL 2
 		}
 		clearShadowMap = prevClear;
+	}
+
+	/**
+		Puts what will be drawn from a node in `visibleNode`
+
+		@returns If there's anything
+	**/
+	function filter(data:FoxDrawTreeNode, isVisible:FoxModel->Bool):Bool {
+		visibleNode.material = data.material;
+		visibleNode.meshes.clear();
+		visibleNode.models.clear();
+		var meshes = data.meshes.iterator();
+		for(model in data.models) {
+			var mesh = meshes.next();
+			if(!isVisible(model)) continue;
+			visibleNode.meshes.add(mesh);
+			visibleNode.models.add(model);
+		}
+		return !visibleNode.models.isEmpty();
 	}
 
 	public function render(data:FoxDrawTreeNode, _shader:FoxShader, layers:FoxLayer) {

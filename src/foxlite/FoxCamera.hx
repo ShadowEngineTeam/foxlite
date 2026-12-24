@@ -144,7 +144,7 @@ class FoxCamera extends FoxObject {
 			if (updateOffset)
 				__lastProjectionOrigin.copyFrom(projectionOrigin);
 
-			if(doFrustumCulling) frustumPlanes.fromProjection(projectionMatrix);
+			frustumPlanes.fromProjection(projectionMatrix);
 
 			__updateProjection = false;
 		}

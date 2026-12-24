@@ -5,6 +5,9 @@
 #include "foxlite/inc/armature.glsl"
 #endif
 
+#include "foxlite/inc/hooks.glsl"
+#pragma foxcode
+
 //////////////////////////// VERTEX SHADER ////////////////////////////
 #ifdef VERTEX
 #undef mainVert
@@ -23,12 +26,21 @@ void mainVert_minimal(void)
 		worldTransform = worldTransform * foxlite_InstanceTransform;
 	}
 
+	vec3 position = foxlite_Position.xyz;
+	#ifdef FOX_VERTEX
+	FoxVertex foxVertex = FoxVertex(position, foxlite_Normal, foxlite_TexCoordv, foxlite_Colorv);
+	vertex(foxVertex);
+	position = foxVertex.position;
+	foxlite_TexCoordv = foxVertex.uv;
+	foxlite_Colorv = foxVertex.color;
+	#endif
+
 	mat4 fmodelView = view * worldTransform;
 	
 	// Skinning
 	if(uSkinned) fmodelView = fmodelView * skin();
 
-	gl_Position = projection * fmodelView * vec4(foxlite_Position.xyz, 1.0);
+	gl_Position = projection * fmodelView * vec4(position, 1.0);
 }
 #define mainVert mainVert_minimal
 #endif
@@ -46,6 +58,12 @@ void mainFrag_minimal() {
 	vec4 albedo = foxlite_Colorv;
 	#endif
 	
+	#ifdef FOX_FRAGMENT
+	FoxSurface surface = FoxSurface(albedo, vec3(0.0, 0.0, 1.0), foxlite_TexCoordv, uRoughness, uMetallic, uSpecular, vec3(0.0));
+	fragment(surface);
+	albedo = vec4(surface.color.rgb + surface.emission, surface.color.a);
+	#endif
+
 	gl_FragData[0] = albedo;
 }
 #define mainFrag mainFrag_minimal

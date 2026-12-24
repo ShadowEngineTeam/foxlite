@@ -35,7 +35,8 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	public var deactivateWhenCulled:Bool = false;
 
 	/**
-		The scale for the meshes extents, increase this if your object gets culled too early
+		The scale for the meshes extents, increase this if your object gets culled too early,
+		for example when a shader moves its vertices
 	**/
 	public var cullMargin:Float = 1;
 
@@ -57,6 +58,20 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	public var curLod:Int = 0;
 
 	/**
+		If enabled, `curLod` is chosen for each camera by how big the model is on the screen.
+
+		`generateLods()` enables it. This has no effect in `FoxInstancedModel`, its instances can be anywhere.
+	**/
+	public var autoLod:Bool = false;
+
+	/**
+		Models smaller than this start using LODs when `autoLod` is enabled, 1 is as tall as the screen.
+
+		Each LOD after the first one needs half the size of the previous.
+	**/
+	public var lodSize:Float = 0.5;
+
+	/**
 		Precalculated bounds for all meshes of this model
 
 		Updates when a mesh is added/removed
@@ -65,6 +80,21 @@ class FoxModel extends FoxObject implements IFoxCullable {
 		you'd have to rebuild the mesh bounds via `fromExtents()`
 	**/
 	public var cacheBounds:BoundingBox = new BoundingBox();
+
+	/**
+		The bounds of this model in the world with its margin, updated when it's drawn
+	**/
+	public var worldBounds:BoundingBox = new BoundingBox();
+
+	/**
+		If the size of this model is known, it can't be culled otherwise
+	**/
+	public var hasBounds(get, never):Bool;
+
+	function get_hasBounds():Bool {
+		final e = cacheBounds.extents;
+		return e.x > 0 || e.y > 0 || e.z > 0;
+	}
 
 	/**
 		This is the object's transform from a previous frame, used for motion vector calculations.
@@ -329,9 +359,27 @@ class FoxModel extends FoxObject implements IFoxCullable {
 		// Use a temporary bounding box because what we're accumulating is not local space, but global space
 		// In the future maybe change this if transforms are separated so there's a local and a global
 		final tmpBox = BoundingBox.__tempBounds;
-		tmpBox.copyFrom(cacheBounds);
-		tmpBox.getTransformed(transform, tmpBox);
+		if(skin == null || skin.bones.length == 0) cacheBounds.getTransformed(transform, tmpBox);
+		else {
+			// Vertices are always between where each of their bones would move them
+			tmpBox.zero();
+			for(bone in skin.bones) tmpBox.expand(cacheBounds.getTransformed(bone.skinTransform, __boneBounds));
+			tmpBox.getTransformed(transform, tmpBox);
+		}
+		if(isBillboard()) {
+			// It turns around its center
+			final size = tmpBox.extents.length + tmpBox.center.subtract(transform.position).length;
+			tmpBox.extents.setTo(size, size, size);
+		}
 		output.expand(tmpBox);
+	}
+
+	static final __boneBounds:BoundingBox = new BoundingBox();
+
+	function isBillboard():Bool {
+		for(i => mesh in meshes)
+			if((perMeshMaterialOverride[i] ?? materialOverride ?? mesh?.material)?.shader?.__isBillboard) return true;
+		return false;
 	}
 
 	public function buildMeshBoundsCache() {
@@ -341,30 +389,52 @@ class FoxModel extends FoxObject implements IFoxCullable {
 
 	public override function draw(camera:FoxCamera) {
 		super.draw(camera);
-		if(!camera.doFrustumCulling) return;
-		
-		if(frustumCulling) testAndCull(camera);
-		else if(culled) {
-			FoxRenderer.mustRebuildDrawGroups = true;
-			culled = false;
-		}
+		culled = false;
+		if(!hasBounds) return;
+
+		worldBounds.zero();
+		computeBounds(worldBounds);
+		if(cullMargin != 1) worldBounds.extents.scaleBy(cullMargin);
+
+		if(autoLod) updateLod(camera, worldBounds.getTransformed(camera.viewMatrix, BoundingBox.__tempBounds2).center.length);
+		if(frustumCulling && camera.doFrustumCulling) testAndCull(camera);
 	}
 
 	/**
 		Performs frustum culling by checking the sorrounding bounding box against a camera frustum
 	**/
 	public override function testAndCull(camera:FoxCamera) {
-		// Check frustum culling
-		final tmpBox = BoundingBox.__tempBounds2;
-		tmpBox.zero();
-		computeBounds(tmpBox);
-		tmpBox.getTransformed(camera.viewMatrix, tmpBox); // To view space
-		
-		var test = !camera.frustumPlanes.overlapsBox(tmpBox);
-		if(test != culled) {
-			FoxRenderer.mustRebuildDrawGroups = true;
-			culled = test;
+		culled = !camera.frustumPlanes.overlapsBox(worldBounds.getTransformed(camera.viewMatrix, BoundingBox.__tempBounds2));
+	}
+
+	/**
+		Generates LODs for the meshes that don't have any and enables `autoLod`, check `FoxMesh.generateLods()`
+	**/
+	public function generateLods(count:Int=3, ratio:Float=0.5) {
+		for(mesh in meshes) if(mesh.lods.length == 1) mesh.generateLods(count, ratio);
+		autoLod = true;
+	}
+
+	function updateLod(camera:FoxCamera, distance:Float) {
+		final radius = worldBounds.extents.length;
+		var size = radius * camera.projectionMatrix.rawData[5];
+		if(!camera.orthogonal) size /= Math.max(distance - radius, camera.near);
+
+		var lod = getLodFor(size);
+		if(lod > curLod) lod = Std.int(Math.max(curLod, getLodFor(size * 1.1))); // So it doesn't flicker between two of them
+		curLod = lod;
+	}
+
+	function getLodFor(size:Float):Int {
+		var last = 0;
+		for(mesh in meshes) if(mesh.lods.length > last + 1) last = mesh.lods.length - 1;
+		var lod = 0;
+		var limit = lodSize;
+		while(lod < last && size < limit) {
+			lod++;
+			limit *= 0.5;
 		}
+		return lod;
 	}
 
 	public override function destroy() {

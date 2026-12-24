@@ -84,10 +84,9 @@ class FoxFunkinSprite extends FoxFlxSprite {
 		verticesRaw[9] = f0X; verticesRaw[10] = f1Y; //verticesRaw[11] = 0;
 		mesh.updateBufferRaw(FoxVertexBufferType.VERTICES, verticesRaw);
 
-		if(__recalculateBounds) {
-			mesh.calculateBounds(verticesRaw); // For frustum culling
-			__recalculateBounds = false;
-		}
+		// For frustum culling, each frame has its own size and offset
+		mesh.calculateBounds(verticesRaw);
+		buildMeshBoundsCache();
 	}
 
 	public override function checkBitmap() {

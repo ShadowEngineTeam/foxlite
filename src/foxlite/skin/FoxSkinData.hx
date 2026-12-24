@@ -34,8 +34,6 @@ class FoxSkinData {
 	public var __prevBoneData:FoxTextureBuffer = new FoxTextureBuffer(1, 4);
 	public var assetsKey:String;
 
-	// Temporary Matrix3D for joint -> rest space conversion
-	var __tempMatrix:Matrix3D = new Matrix3D();
 	var __rootInverse:Matrix3D = new Matrix3D();
 
 	public var needsUpdate:Bool = true;
@@ -94,10 +92,11 @@ class FoxSkinData {
 		for(i => bone in bones.keyValueIterator()) {
 			bone.update(dt); // Calculate transform
 			// Joint to Rest
-			__tempMatrix.copyRawDataFrom(bone.transform.rawData);
-			__tempMatrix.prepend(bone.rest); // joint * restInverse
-			__tempMatrix.append(__rootInverse);
-			boneData.setMatrix4(i*16, __tempMatrix); // Write transform
+			var matrix = bone.skinTransform;
+			matrix.copyRawDataFrom(bone.transform.rawData);
+			matrix.prepend(bone.rest); // joint * restInverse
+			matrix.append(__rootInverse);
+			boneData.setMatrix4(i*16, matrix); // Write transform
 		}
 		boneData.updateGPU();
 	}

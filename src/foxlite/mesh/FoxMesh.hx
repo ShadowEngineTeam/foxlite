@@ -32,11 +32,14 @@ class FoxMesh {
 	];
 
 	/**
-		An array containing levels of detail for this mesh
+		An array containing levels of detail for this mesh, from the most to the least detailed. The first one is `buffers`.
 
-		__Note:__ LODs are yet to be implemented
+		Fill it with `generateLods()`, or add the buffers of your own meshes: `mesh.lods.push(lowPolyMesh.buffers)`
 	**/
 	public var lods:Array<Array<FoxVertexBuffer>>;
+
+	// Made by generateLods(), they are only for the current vertices and indices
+	var __generatedLods:Array<FoxIndexBuffer> = [];
 
 	/**
 		The buffer usage pattern for optimization purposes. Set it to true if you're updating mesh buffers constantly
@@ -172,6 +175,7 @@ class FoxMesh {
 	**/
 	public function setArrays(?vertices:Array<Float>, ?uvtData:Array<Float>, ?indices:Array<Int>, ?material_:FoxMaterial, ?normals:Array<Float>, ?colors:Array<Float>, ?weights:Array<Float>, ?influences:Array<Int>, bigIndices:Bool=false, bigInfluence:Bool=false) {
 		if(material_ != null) material = material_;
+		disposeGeneratedLods();
 
 		if(vertices?.length > 0) {
 			disposeBuffer(FoxVertexBufferType.VERTICES);
@@ -379,6 +383,45 @@ class FoxMesh {
 		return buffers[type];
 	}
 
+	/**
+		Makes simpler versions of this mesh with fewer triangles and adds them to `lods`. They share its vertices,
+		so they barely need more memory.
+
+		It takes a while on big meshes, so do it when loading. Set `autoLod` in your models to use them,
+		or call `generateLods()` from the model.
+
+		__Note:__ Parts that can't be simplified without breaking the texture or the shading are kept,
+		so there can be fewer LODs. Meshes where every triangle has its own normals (flat shading) don't get any.
+
+		@param count How many LODs to make
+		@param ratio How many triangles each LOD keeps from the previous one
+		@returns How many were made
+	**/
+	public function generateLods(count:Int=3, ratio:Float=0.5):Int {
+		disposeGeneratedLods();
+		var source = buffers[FoxVertexBufferType.INDICES];
+		if(!loaded || source == null || !source.loaded || (material != null && material.renderMode != FoxRenderer.TRIANGLES)) return 0;
+
+		for(indices in FoxMeshSimplifier.simplify(buffers, count, ratio)) {
+			var buffer = new FoxIndexBuffer(indices.length, 1);
+			buffer.usage = source.usage;
+			buffer.uploadFromTypedArray(source.bytesPerElement == 4 ? TypedArray.UInt32Array(cast indices) : TypedArray.UInt16Array(cast indices));
+			var lod = buffers.copy();
+			lod[FoxVertexBufferType.INDICES] = buffer;
+			lods.push(lod);
+			__generatedLods.push(buffer);
+			FoxRenderer.allocationsThisFrame += 1;
+		}
+		return __generatedLods.length;
+	}
+
+	function disposeGeneratedLods() {
+		if(__generatedLods.length == 0) return;
+		lods = lods.filter(lod -> !__generatedLods.contains(cast lod[FoxVertexBufferType.INDICES]));
+		for(buffer in __generatedLods) buffer.dispose();
+		__generatedLods = [];
+	}
+
 	public inline function getLod(lod:Int):Array<FoxVertexBuffer> {
 		return lods[FoxMathUtil.glslClampInt(lod, 0, lods.length-1)];
 	}
@@ -430,6 +473,8 @@ class FoxMesh {
 	public function copy():FoxMesh {
 		var mesh = new FoxMesh();
 		mesh.buffers = buffers.copy();
+		mesh.lods = lods.copy();
+		mesh.lods[0] = mesh.buffers;
 		mesh.material = material;
 		mesh.assetsKey = null;
 		mesh.bounds = bounds;
@@ -439,6 +484,7 @@ class FoxMesh {
 
 	public function destroy() {
 		if(__isCopy) return;
+		disposeGeneratedLods();
 		for(b in buffers) b?.dispose();
 
 		if(assetsKey == null) return;
