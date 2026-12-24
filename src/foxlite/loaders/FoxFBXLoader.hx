@@ -40,7 +40,7 @@ class FoxFBXLoader {
 	}
 }
 
-@:buildXml('<include name="${haxelib:foxlite}/project/ufbx.xml" />')
+@:buildXml('<include name="${haxelib:foxlite}/project/lib/ufbx-files.xml" />')
 @:include("FoxFBX.h")
 @:unreflective
 private extern class FoxFBX {

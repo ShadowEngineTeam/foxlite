@@ -11,9 +11,13 @@
 
 	<files id="foxlite-ufbx">
 		<compilerflag value="-I${haxelib:foxlite}/project/include" />
-		<compilerflag value="-I${haxelib:foxlite}/project/ufbx" />
+		<compilerflag value="-I${haxelib:foxlite}/project/lib/ufbx" />
+		<compilerflag value="-DNDEBUG" />
+		<section unless="isMsvc">
+			<compilerflag value="-fno-math-errno" />
+		</section>
 
-		<file name="${haxelib:foxlite}/project/ufbx/ufbx.c" />
+		<file name="${haxelib:foxlite}/project/lib/ufbx/ufbx.c" />
 		<file name="${haxelib:foxlite}/project/src/FoxFBX.cpp" />
 	</files>
 

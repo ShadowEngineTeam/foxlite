@@ -11,7 +11,7 @@ import cpp.UInt64;
 	The functions of `project/include/FoxBox3D.h`, use `FoxPhysicsWorld` instead
 **/
 @:dox(hide)
-@:buildXml('<include name="${haxelib:foxlite}/project/box3d.xml" />')
+@:buildXml('<include name="${haxelib:foxlite}/project/lib/box3d-files.xml" />')
 @:include("FoxBox3D.h")
 @:unreflective
 extern class FoxBox3D {
