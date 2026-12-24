@@ -501,7 +501,7 @@ class FoxGLTFLoader {
 
 				if(mat.normalTexture != null) {
 					addFlag("NORMAL_MAP");
-					if((mat.normalTexture.scale ?? 1) != 1) {
+					if((mat.normalTexture.scale ?? 1.0) != 1) {
 						addFlag("NORMAL_SCALE");
 						material.params.set("normalScale", mat.normalTexture.scale);
 					}
@@ -511,8 +511,8 @@ class FoxGLTFLoader {
 
 				var pbr:Dynamic = mat.pbrMetallicRoughness;
 
-				material.setMetallic(pbr?.metallicFactor ?? 1);
-				material.setRoughness(pbr?.roughnessFactor ?? 1);
+				material.setMetallic(pbr?.metallicFactor ?? 1.0);
+				material.setRoughness(pbr?.roughnessFactor ?? 1.0);
 
 				if(pbr?.baseColorFactor != null) {
 					var c = pbr?.baseColorFactor;
@@ -601,6 +601,8 @@ class FoxGLTFLoader {
 							case "WEIGHTS_0": FoxVertexBufferType.WEIGHTS;
 							case "COLOR_0": FoxVertexBufferType.COLORS;
 							case "INDICES": FoxVertexBufferType.INDICES;
+							case "_SKIN_CENTER": FoxVertexBufferType.SKIN_CENTERS;
+							case "_SKIN_OFFSET": FoxVertexBufferType.SKIN_OFFSETS;
 							default: continue;
 						}
 
@@ -663,7 +665,7 @@ class FoxGLTFLoader {
 							var index:Null<Int> = Reflect.field(target, attrib);
 							index == null ? null : readAccessor(gltfJson, buffers, accessors[index]);
 						}
-						mesh.shapeKeys.push(new FoxShapeKey(shapeNames[t] ?? 'Shape.$t', offsets("POSITION"), offsets("NORMAL"), offsets("TANGENT")));
+						mesh.shapeKeys.push(new FoxShapeKey(shapeNames[t] ?? 'Shape.$t', offsets("POSITION"), offsets("NORMAL"), offsets("TANGENT"), offsets("TEXCOORD_0")));
 					}
 					if(Std.isOfType(prim.material, Int)) mesh.material = materialArray[prim.material];
 					var mode:Int = prim.mode ?? PrimitiveMode.TRIANGLES;

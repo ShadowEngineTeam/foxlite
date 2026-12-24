@@ -1,0 +1,56 @@
+<xml>
+	<pragma once="true" />
+
+	<files id="haxe">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+	</files>
+
+	<files id="__main__">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+	</files>
+
+	<files id="foxlite-bullet">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+		<compilerflag value="-I${haxelib:foxlite}/project/lib/bullet/src" />
+		<compilerflag value="-DNDEBUG" />
+		<!-- Memory isn't aligned enough for it in 32-bit -->
+		<compilerflag value="-D__BT_DISABLE_SSE__" if="isMsvc" unless="HXCPP_M64 || HXCPP_ARM64" />
+		<!-- Some of its files have the same constants -->
+		<compilerflag value="-wd4005" if="isMsvc" />
+		<section unless="isMsvc">
+			<compilerflag value="-Wno-macro-redefined" />
+			<compilerflag value="-fno-math-errno" />
+		</section>
+
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btAlignedAllocator.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btGeometryUtil.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btSerializer.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btVector3.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btConvexHull.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btPolarDecomposition.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btSerializer64.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btConvexHullComputer.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btQuickprof.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btThreads.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/btReducedVector.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/TaskScheduler/btTaskScheduler.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/TaskScheduler/btThreadSupportPosix.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/LinearMath/TaskScheduler/btThreadSupportWin32.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/btBulletCollisionAll.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/btBulletDynamicsAll.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btDefaultSoftBodySolver.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftBody.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftBodyConcaveCollisionAlgorithm.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftBodyHelpers.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftRigidCollisionAlgorithm.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftRigidDynamicsWorld.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftSoftCollisionAlgorithm.cpp" />
+		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/poly34.cpp" />
+		<file name="${haxelib:foxlite}/project/src/FoxBullet.cpp" />
+	</files>
+
+	<target id="haxe">
+		<files id="foxlite-bullet" />
+	</target>
+</xml>

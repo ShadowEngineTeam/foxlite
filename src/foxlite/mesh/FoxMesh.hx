@@ -405,22 +405,23 @@ class FoxMesh {
 		if(!changed || !loaded) return false;
 
 		// shortcut: blended on the CPU, move it to the vertex shader if many big meshes change every frame
+		var hasUVs = Lambda.exists(shapeKeys, key -> key.uvs != null);
 		if(__shapeSources == null) {
 			__shapeSources = buffers.copy();
 			__shapeBounds = bounds;
-			for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+			for(type in SHAPE_BUFFERS) {
 				var source = buffers[type];
-				if(source == null || !source.loaded) continue;
+				if(source == null || !source.loaded || (type == FoxVertexBufferType.UVS && !hasUVs)) continue;
 				var buffer = new FoxVertexBuffer(source.count, source.components, true);
 				buffer.uploadFromTypedArray(new Float32Array(source.count * source.components));
 				__replaceBuffer(type, buffer);
 			}
 		}
 
-		for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+		for(type in SHAPE_BUFFERS) {
 			var source = __shapeSources[type];
-			if(source == null || !source.loaded) continue;
-			var size = source.components;
+			if(source == null || !source.loaded || (type == FoxVertexBufferType.UVS && !hasUVs)) continue;
+			var size = source.components, count = type == FoxVertexBufferType.UVS ? 2 : 3;
 			var output:Float32Array = cast buffers[type].data;
 			var read = source.getReader(source.normalized);
 			for(i in 0...source.count * size) output[i] = read(i);
@@ -430,11 +431,12 @@ class FoxMesh {
 				var offsets = switch(type) {
 					case FoxVertexBufferType.VERTICES: key.vertices;
 					case FoxVertexBufferType.NORMALS: key.normals;
+					case FoxVertexBufferType.UVS: key.uvs;
 					default: key.tangents;
 				}
 				if(weight == 0 || offsets == null) continue;
-				for(v in 0...FlxMath.minInt(source.count, Std.int(offsets.length / 3)))
-					for(c in 0...3) output[v * size + c] += offsets[v * 3 + c] * weight;
+				for(v in 0...FlxMath.minInt(source.count, Std.int(offsets.length / count)))
+					for(c in 0...count) output[v * size + c] += offsets[v * count + c] * weight;
 			}
 			buffers[type].updateFromTypedArray(output);
 			if(type == FoxVertexBufferType.VERTICES) {
@@ -445,13 +447,15 @@ class FoxMesh {
 		return true;
 	}
 
+	static final SHAPE_BUFFERS:Array<Int> = [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS, FoxVertexBufferType.UVS];
+
 	/**
 		Goes back to the original shape, and frees what `applyShapeWeights()` made
 	**/
 	public function disposeShapes() {
 		__shapeWeights = [];
 		if(__shapeSources == null) return;
-		for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+		for(type in SHAPE_BUFFERS) {
 			if(buffers[type] == __shapeSources[type]) continue;
 			buffers[type].dispose();
 			__replaceBuffer(type, __shapeSources[type]);

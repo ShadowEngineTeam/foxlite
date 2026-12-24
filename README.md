@@ -46,8 +46,9 @@ Many things can change throughout its lifecycle, many things are way too simple 
 	- `var world = new FoxPhysicsWorld(); scene.physicsWorld = world;` then `world.add(model, FoxPhysicsBodyType.DYNAMIC).addBox(1, 1, 1);`
 	- Shapes are `addBox`, `addSphere`, `addCapsule`, `addHull` and `addMesh` (for static bodies), and sensors with `{sensor: true}`
 	- `world.raycast(from, to)` finds bodies, `body.onHit`, `onContactBegin` and `onSensorEnter` tell when they touch
+- [x] MikuMikuDance models with the physics of [Bullet](https://github.com/bulletphysics/bullet3), soft bodies too (only for native targets)
 - [x] Away3D's AWD1/2 models support (`FoxAWDLoader.load`, with their material effects, cameras, skyboxes and projectors)
-- [x] More model formats: FBX (only for native targets), VRM, PMX, DAE, STL and PLY (`FoxModelLoader.load`)
+- [x] More model formats: FBX (only for native targets), VRM, PMX, PMD, DAE, STL and PLY (`FoxModelLoader.load`)
 - [ ] Foxlite Godot export plugin
 
 ## Requirements
@@ -130,7 +131,7 @@ void finish(inout vec4 color, FoxSurface s) {
 Add `#pragma base foxlite/minimal` if it doesn't need lights. If `vertex` moves the mesh far, increase the `cullMargin` of the model.
 
 ### Models
-`FoxModelLoader` loads `.gltf`, `.glb`, `.vrm`, `.fbx`, `.pmx`, `.dae`, `.obj`, `.stl`, `.ply` and `.awd` files:
+`FoxModelLoader` loads `.gltf`, `.glb`, `.vrm`, `.fbx`, `.pmx`, `.pmd`, `.dae`, `.obj`, `.stl`, `.ply` and `.awd` files:
 ```haxe
 var model = FoxModelLoader.load("models/fox.fbx");
 scene.add(model.scenes[0]);
@@ -143,7 +144,18 @@ var vrm = FoxVRMLoader.load("models/avatar.vrm").vrm;
 scene.add(vrm.scene);
 vrm.setExpression("happy", 1);
 vrm.bones.get("head").setAngle(0, 20, 0);
+vrm.lookAt = camera;
 ```
+
+The models of MikuMikuDance have inverse kinematics, morphs, spherical skinning (SDEF and QDEF) and physics with soft bodies (only for native targets), and play `.vmd` motions:
+```haxe
+var miku = FoxPMXLoader.load("models/miku.pmx").mmd;
+scene.add(miku.scene);
+miku.addMotion("motions/dance.vmd");
+miku.scene.animation.play("dance");
+miku.setMorph("笑い", 1);
+```
+`FoxVMDLoader.loadCamera` loads the motions of cameras.
 
 ## Setting up for Haxelib (dev)
 

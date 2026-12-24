@@ -433,6 +433,8 @@ private class FoxShaderStage {
 		"foxlite_Color" => [{type: "vec4", name: "a_color0", semantic: "COLOR0"}],
 		"foxlite_BoneWeight" => [{type: "vec4", name: "a_weight", semantic: "BLENDWEIGHT"}],
 		"foxlite_BoneIndex" => [{type: "vec4", name: "a_indices", semantic: "BLENDINDICES"}],
+		"foxlite_SkinCenter" => [{type: "vec4", name: "a_texcoord5", semantic: "TEXCOORD5"}],
+		"foxlite_SkinOffset" => [{type: "vec3", name: "a_texcoord6", semantic: "TEXCOORD6"}],
 		"foxlite_InstanceData" => [
 			{type: "vec4", name: "i_data0", semantic: "TEXCOORD31"},
 			{type: "vec4", name: "i_data1", semantic: "TEXCOORD30"},

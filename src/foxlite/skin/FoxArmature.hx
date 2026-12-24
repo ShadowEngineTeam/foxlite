@@ -49,6 +49,11 @@ class FoxArmature extends FoxObjectGroup {
 		}
 	}
 
+	public override function destroy() {
+		skin?.mmd?.dispose();
+		super.destroy();
+	}
+
 	private function set_skin(v:FoxSkinData):FoxSkinData {
 		if(this.skin == v) return v;
 		this.skin = v;

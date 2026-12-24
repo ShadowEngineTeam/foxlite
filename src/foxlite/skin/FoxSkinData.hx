@@ -10,6 +10,7 @@ import foxlite.loaders.FoxJSONLoader;
 import foxlite.texture.FoxTextureBuffer;
 import foxlite.FoxObject;
 import foxlite.math.FoxMathUtil;
+import foxlite.mmd.FoxMMD;
 import foxlite.polyfill.TypedArray;
 import foxlite.polyfill.VectorFactory;
 import foxlite.skin.FoxBone;
@@ -41,6 +42,11 @@ class FoxSkinData {
 	var __rootInverse:Matrix3D = new Matrix3D();
 
 	public var needsUpdate:Bool = true;
+
+	/**
+		If set, it moves the bones instead, for the models of MikuMikuDance. `copy()` doesn't include it
+	**/
+	public var mmd:FoxMMD = null;
 
 	public function new() {}
 
@@ -84,6 +90,10 @@ class FoxSkinData {
 		Calculates where all the bones are
 	**/
 	public function updateBones(dt:Float) {
+		if(mmd != null) {
+			mmd.update(dt);
+			return;
+		}
 		if(__order == null || __order.length != bones.length) {
 			var added:ObjectMap<FoxObject, Bool> = new ObjectMap();
 			__order = [];
@@ -98,6 +108,7 @@ class FoxSkinData {
 		for(bone in __order) {
 			bone.update(dt);
 			if(bone.spring != null) bone.spring.update(bone, dt);
+			if(bone.onUpdate != null) bone.onUpdate();
 		}
 	}
 
@@ -177,6 +188,7 @@ class FoxSkinData {
 	}
 
 	public function destroy() {
+		mmd?.dispose();
 		for(b in bones) b.destroy();
 		bones = null;
 		boneData.destroy();

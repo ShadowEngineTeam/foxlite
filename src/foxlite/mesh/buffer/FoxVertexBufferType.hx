@@ -9,6 +9,8 @@ abstract FoxVertexBufferType(Int) from Int to Int {
 	public inline static final WEIGHTS = 5;
 	public inline static final BONE_INDICES = 6;
 	public inline static final INDICES = 7;
+	public inline static final SKIN_CENTERS = 8; // For SPHERICAL_SKINNING
+	public inline static final SKIN_OFFSETS = 9;
 
 	@:from public static function fromString(bufType:String):FoxVertexBufferType {
 		bufType = bufType.toLowerCase();
@@ -21,6 +23,8 @@ abstract FoxVertexBufferType(Int) from Int to Int {
 			case "weights": FoxVertexBufferType.WEIGHTS;
 			case "bone_indices": FoxVertexBufferType.BONE_INDICES;
 			case "indices": FoxVertexBufferType.INDICES;
+			case "skin_centers": FoxVertexBufferType.SKIN_CENTERS;
+			case "skin_offsets": FoxVertexBufferType.SKIN_OFFSETS;
 			default: throw "Invalid string value";
 		}
 	}
@@ -35,6 +39,8 @@ abstract FoxVertexBufferType(Int) from Int to Int {
 			case FoxVertexBufferType.WEIGHTS: "weights";
 			case FoxVertexBufferType.BONE_INDICES: "bone_indices";
 			case FoxVertexBufferType.INDICES: "indices";
+			case FoxVertexBufferType.SKIN_CENTERS: "skin_centers";
+			case FoxVertexBufferType.SKIN_OFFSETS: "skin_offsets";
 			default: throw "Invalid enum type";
 		}
 	}

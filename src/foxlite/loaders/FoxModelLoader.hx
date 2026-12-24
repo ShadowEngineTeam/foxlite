@@ -16,7 +16,7 @@ typedef FoxModelData = {
 **/
 class FoxModelLoader {
 
-	public static final EXTENSIONS:Array<String> = ["gltf", "glb", "vrm", #if cpp "fbx", #end "pmx", "dae", "obj", "stl", "ply", "awd"];
+	public static final EXTENSIONS:Array<String> = ["gltf", "glb", "vrm", #if cpp "fbx", #end "pmx", "pmd", "dae", "obj", "stl", "ply", "awd"];
 
 	/**
 		It only has what all the formats have, use the loader of a format for its animations, skeletons and others
@@ -29,7 +29,7 @@ class FoxModelLoader {
 			#if cpp
 			case "fbx": cast FoxFBXLoader.load(name, extraShaderFlags);
 			#end
-			case "pmx": cast FoxPMXLoader.load(name, extraShaderFlags);
+			case "pmx", "pmd": cast FoxPMXLoader.load(name, extraShaderFlags);
 			case "dae": cast FoxDAELoader.load(name, extraShaderFlags);
 			case "stl": cast FoxSTLLoader.load(name, extraShaderFlags);
 			case "ply": cast FoxPLYLoader.load(name, extraShaderFlags);

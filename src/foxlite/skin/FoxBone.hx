@@ -37,6 +37,11 @@ class FoxBone extends FoxObject {
 	public var spring:FoxSpringBone = null;
 
 	/**
+		Called when it has been calculated, before the bones attached to it
+	**/
+	public var onUpdate:Void->Void = null;
+
+	/**
 		Creates a new bone for an armature.
 
 		@param rest The rest pose transform for this bone

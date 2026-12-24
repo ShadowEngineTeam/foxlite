@@ -14,12 +14,12 @@ import lime.utils.Float32Array;
 **/
 class FoxMeshBuffer {
 
-	// By FoxVertexBufferType
+	// By FoxVertexBufferType, indices have their own buffer
 	static final ATTRIBUTES:Array<BGFXAttrib> = [
 		BGFXAttrib.POSITION, BGFXAttrib.TEXCOORD0, BGFXAttrib.NORMAL, BGFXAttrib.TANGENT, 
-		BGFXAttrib.COLOR0, BGFXAttrib.WEIGHT, BGFXAttrib.INDICES
+		BGFXAttrib.COLOR0, BGFXAttrib.WEIGHT, BGFXAttrib.INDICES, BGFXAttrib.INDICES, BGFXAttrib.TEXCOORD5, BGFXAttrib.TEXCOORD6
 	];
-	static final COMPONENTS:Array<Int> = [3, 2, 3, 4, 4, 4, 4];
+	static final COMPONENTS:Array<Int> = [3, 2, 3, 4, 4, 4, 4, 0, 4, 3];
 
 	var sources:Array<FoxVertexBuffer>;
 	var versions:Array<Int> = [for(_ in COMPONENTS) -1];
@@ -32,7 +32,7 @@ class FoxMeshBuffer {
 	var linesNeedUpdate:Bool = true;
 
 	function new(buffers:Array<FoxVertexBuffer>) {
-		sources = [for(i in 0...COMPONENTS.length) buffers[i]];
+		sources = [for(i => size in COMPONENTS) size == 0 ? null : buffers[i]];
 	}
 
 	/**
@@ -82,7 +82,7 @@ class FoxMeshBuffer {
 	}
 
 	function isFor(buffers:Array<FoxVertexBuffer>):Bool {
-		for(i => source in sources) if(source != buffers[i]) return false;
+		for(i => source in sources) if(COMPONENTS[i] > 0 && source != buffers[i]) return false;
 		return true;
 	}
 

@@ -455,6 +455,154 @@ struct Converter
 		return MeshPointer(ufbx_tessellate_nurbs_surface(surface, &opts, nullptr), ufbx_free_mesh);
 	}
 
+	typedef std::vector<ufbx_vec2> Polygon;
+
+	// The lines around what is left of a trimmed surface, in the coordinates of its texture
+	std::vector<Polygon> getBoundaries(const ufbx_element *trimmed) const
+	{
+		// ufbx changes the units of all the curves, but these are not in the world
+		double scale = 1 / scene->metadata.geometry_scale;
+		std::vector<Polygon> output;
+		for (const ufbx_connection &connection : trimmed->connections_dst)
+		{
+			if (connection.src->type != UFBX_ELEMENT_NURBS_TRIM_BOUNDARY)
+				continue;
+			Polygon polygon;
+			for (const ufbx_connection &part : connection.src->connections_dst)
+			{
+				const ufbx_nurbs_curve *curve = ufbx_as_nurbs_curve(part.src);
+				if (curve == nullptr || !curve->basis.valid)
+					continue;
+				ufbx_real_list spans = curve->basis.spans;
+				size_t steps = curve->basis.order > 2 ? 8 : 1;
+				Polygon points;
+				for (size_t i = 0; i + 1 < spans.count; ++i)
+					for (size_t k = 0; k < steps; ++k)
+					{
+						ufbx_vec3 point = ufbx_evaluate_nurbs_curve(curve, spans.data[i] + (spans.data[i + 1] - spans.data[i]) * k / steps).position;
+						points.push_back({point.x * scale, point.y * scale});
+					}
+				if (spans.count > 0)
+				{
+					ufbx_vec3 point = ufbx_evaluate_nurbs_curve(curve, spans.data[spans.count - 1]).position;
+					points.push_back({point.x * scale, point.y * scale});
+				}
+				// Some go the other way
+				if (!polygon.empty() && !points.empty() && distance(polygon.back(), points.back()) < distance(polygon.back(), points.front()))
+					std::reverse(points.begin(), points.end());
+				polygon.insert(polygon.end(), points.begin(), points.end());
+			}
+			if (polygon.size() > 2)
+				output.push_back(polygon);
+		}
+		return output;
+	}
+
+	static double distance(ufbx_vec2 a, ufbx_vec2 b)
+	{
+		return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
+	}
+
+	static std::vector<double> getSteps(const ufbx_nurbs_basis &basis, uint32_t subdivision)
+	{
+		std::vector<double> output;
+		subdivision = subdivision == 0 ? 4 : std::min(subdivision, 16u);
+		for (size_t i = 0; i + 1 < basis.spans.count; ++i)
+			for (uint32_t k = 0; k < subdivision; ++k)
+				output.push_back(basis.spans.data[i] + (basis.spans.data[i + 1] - basis.spans.data[i]) * k / subdivision);
+		if (basis.spans.count > 0)
+			output.push_back(basis.spans.data[basis.spans.count - 1]);
+		return output;
+	}
+
+	// The triangles of the part of a surface that is inside of an odd number of boundaries, its holes are inside of two
+	static std::vector<Vertex> cut(const ufbx_nurbs_surface *surface, const std::vector<Polygon> &boundaries)
+	{
+		std::vector<Vertex> output;
+		std::vector<double> columns = getSteps(surface->basis_u, surface->span_subdivision_u), rows = getSteps(surface->basis_v, surface->span_subdivision_v);
+		if (columns.size() < 2 || rows.size() < 2)
+			return output;
+		double left = columns.front(), right = columns.back(), bottom = rows.front(), top = rows.back(), tolerance = (top - bottom) * 1e-7;
+		for (const Polygon &polygon : boundaries)
+			for (const ufbx_vec2 &point : polygon)
+				if (point.y > bottom && point.y < top)
+					rows.push_back(point.y);
+		std::sort(rows.begin(), rows.end());
+		rows.erase(std::unique(rows.begin(), rows.end(), [=](double a, double b) { return b - a < tolerance; }), rows.end());
+
+		auto addVertex = [&](double u, double v) {
+			ufbx_surface_point point = ufbx_evaluate_nurbs_surface(surface, u, v);
+			const ufbx_vec3 &a = point.derivative_u, &b = point.derivative_v;
+			double normal[3] = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+			double length = sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]) * (surface->flip_normals ? -1 : 1);
+			Vertex vertex;
+			memset(&vertex, 0, sizeof(vertex));
+			for (int k = 0; k < 3; ++k)
+			{
+				vertex.position[k] = (float)point.position.v[k];
+				vertex.normal[k] = length != 0 ? (float)(normal[k] / length) : 0;
+			}
+			vertex.uv[0] = (float)u;
+			vertex.uv[1] = 1 - (float)v;
+			output.push_back(vertex);
+		};
+
+		struct Edge
+		{
+			double low, high;
+		};
+		std::vector<std::vector<Edge>> edges(rows.size() - 1);
+		std::vector<std::vector<double>> lines(rows.size(), columns); // Both sides of a row have the same points, so there are no gaps
+		for (size_t row = 0; row + 1 < rows.size(); ++row)
+		{
+			// There are no corners between two rows, so boundaries are straight there
+			double middle = (rows[row] + rows[row + 1]) / 2;
+			for (const Polygon &polygon : boundaries)
+				for (size_t i = 0; i < polygon.size(); ++i)
+				{
+					ufbx_vec2 a = polygon[i], b = polygon[(i + 1) % polygon.size()];
+					if ((a.y <= middle) == (b.y <= middle))
+						continue;
+					auto at = [&](double v) { return std::min(std::max(a.x + (b.x - a.x) * std::min(std::max((v - a.y) / (b.y - a.y), 0.0), 1.0), left), right); };
+					Edge edge = {at(rows[row]), at(rows[row + 1])};
+					edges[row].push_back(edge);
+					lines[row].push_back(edge.low);
+					lines[row + 1].push_back(edge.high);
+				}
+			std::sort(edges[row].begin(), edges[row].end(), [](const Edge &a, const Edge &b) { return a.low + a.high < b.low + b.high; });
+		}
+		for (std::vector<double> &line : lines)
+			std::sort(line.begin(), line.end());
+
+		double smallest = (right - left) * 1e-7;
+		auto split = [&](const std::vector<double> &line, double from, double to) {
+			std::vector<double> points(1, from);
+			for (double u : line)
+				if (u > points.back() + smallest && u < to - smallest)
+					points.push_back(u);
+			if (to > from + smallest)
+				points.push_back(to);
+			return points;
+		};
+		for (size_t row = 0; row + 1 < rows.size(); ++row)
+			for (size_t i = 0; i + 1 < edges[row].size(); i += 2)
+			{
+				const Edge &from = edges[row][i], &to = edges[row][i + 1];
+				std::vector<double> low = split(lines[row], from.low, to.low), high = split(lines[row + 1], from.high, to.high);
+				for (size_t a = 0, b = 0; a + 1 < low.size() || b + 1 < high.size();)
+				{
+					bool isLow = b + 1 == high.size() || (a + 1 < low.size() && fabs(low[a + 1] - high[b]) < fabs(high[b + 1] - low[a]));
+					ufbx_vec2 corners[3] = {{low[a], rows[row]}, {isLow ? low[a + 1] : high[b + 1], rows[row + (isLow ? 0 : 1)]}, {high[b], rows[row + 1]}};
+					if (surface->flip_normals)
+						std::swap(corners[1], corners[2]);
+					for (const ufbx_vec2 &corner : corners)
+						addVertex(corner.x, corner.y);
+					++(isLow ? a : b);
+				}
+			}
+		return output;
+	}
+
 	int addCurve(const ufbx_line_curve *line)
 	{
 		std::vector<float> positions;
@@ -510,11 +658,14 @@ struct Converter
 		}
 
 		const ufbx_nurbs_surface *surface = ufbx_as_nurbs_surface(key);
-		// shortcut: ufbx doesn't read the boundaries, so trimmed surfaces are complete, cut them when it does
+		std::vector<Polygon> boundaries;
 		if (key->type == UFBX_ELEMENT_NURBS_TRIM_SURFACE)
+		{
 			for (const ufbx_connection &connection : key->connections_dst)
 				if (surface == nullptr)
 					surface = ufbx_as_nurbs_surface(connection.src);
+			boundaries = getBoundaries(key);
+		}
 		if (original == nullptr && surface == nullptr)
 			return meshIndices[key] = -1;
 
@@ -561,7 +712,9 @@ struct Converter
 
 			std::vector<Vertex> vertices;
 			vertices.reserve(part.num_triangles * 3);
-			for (uint32_t faceIndex : part.face_indices)
+			if (!boundaries.empty())
+				vertices = cut(surface, boundaries);
+			else for (uint32_t faceIndex : part.face_indices)
 			{
 				uint32_t triangles = ufbx_triangulate_face(corners.data(), corners.size(), mesh, mesh->faces.data[faceIndex]);
 				for (uint32_t i = 0; i < triangles * 3; ++i)
@@ -600,6 +753,8 @@ struct Converter
 				}
 			}
 
+			if (vertices.empty())
+				continue;
 			std::vector<uint32_t> indices(vertices.size());
 			ufbx_vertex_stream stream = {vertices.data(), vertices.size(), sizeof(Vertex)};
 			ufbx_error error;

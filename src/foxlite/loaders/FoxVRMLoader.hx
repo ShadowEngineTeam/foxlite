@@ -5,12 +5,14 @@ import foxlite.loaders.FoxGLTFLoader.AccessorComponentType;
 import foxlite.loaders.FoxGLTFLoader.GLTFData;
 import foxlite.material.FoxMaterial;
 import foxlite.material.FoxTriangleFace;
+import foxlite.math.FoxMathUtil;
 import foxlite.skin.FoxBone;
 import foxlite.skin.FoxSpringBone;
 import haxe.ds.IntMap;
 import haxe.ds.StringMap;
 import haxe.io.Bytes;
 import lime.utils.Assets;
+import openfl.geom.Matrix3D;
 import openfl.geom.Vector3D;
 import openfl.utils.ByteArray;
 
@@ -20,6 +22,7 @@ import openfl.utils.ByteArray;
 	- The model, in `data.vrm.scene`. It's in meters and faces +Z
 	- `vrm.bones`, with the names that all the avatars have, like `head` or `leftUpperArm`
 	- `vrm.setExpression("happy", 1)`, for the face
+	- `vrm.lookAt`, for the eyes, like `vrm.lookAt = camera`
 	- Hair and clothes that move, they're in the `spring` of the bones
 	- Toon materials with outlines
 **/
@@ -83,6 +86,8 @@ class FoxVRMLoader {
 				var binds:Array<Dynamic> = Reflect.field(group, expression).morphTargetBinds ?? [];
 				vrm.expressions.set(expression, [for(bind in binds) if(Std.isOfType(data.nodes.get(bind.node), FoxModel)) {model: cast data.nodes.get(bind.node), shape: bind.index, weight: bind.weight}]);
 			}
+			var look:Dynamic = vrm1.lookAt ?? {}, isBone = look.type != "expression";
+			@:privateAccess vrm.setLook(isBone, 1, toVector(look.offsetFromHeadBone), [for(map in [look.rangeMapHorizontalInner, look.rangeMapHorizontalOuter, look.rangeMapVerticalDown, look.rangeMapVerticalUp]) for(v in [map?.inputMaxValue ?? 90.0, map?.outputScale ?? (isBone ? 10.0 : 1.0)]) v]);
 			addSprings(json.extensions.VRMC_springBone, getBone, data);
 		}
 		else {
@@ -101,6 +106,9 @@ class FoxVRMLoader {
 					shapes.push({model: (cast data.nodes.get(n):FoxModel), shape: (bind.index:Int), weight: (bind.weight:Float) / 100});
 				vrm.expressions.set(expression, shapes);
 			}
+			var look:Dynamic = vrm0.firstPerson ?? {}, isBone = look.lookAtTypeName != "BlendShape", offset = toVector(look.firstPersonBoneOffset);
+			offset.z = -offset.z;
+			@:privateAccess vrm.setLook(isBone, -1, offset, [for(map in [look.lookAtHorizontalInner, look.lookAtHorizontalOuter, look.lookAtVerticalDown, look.lookAtVerticalUp]) for(v in [map?.xRange ?? 90.0, map?.yRange ?? (isBone ? 10.0 : 1.0)]) v]);
 			addSprings0(vrm0.secondaryAnimation, getBone, json);
 		}
 		return data;
@@ -179,7 +187,7 @@ class FoxVRMLoader {
 	static function convertToon(properties:Dynamic):Dynamic {
 		if(properties == null || properties.shader != "VRM/MToon") return null;
 		var f:Dynamic = properties.floatProperties ?? {}, v:Dynamic = properties.vectorProperties ?? {};
-		var toony:Float = f._ShadeToony ?? 0.9, shift:Float = f._ShadeShift ?? 0;
+		var toony:Float = f._ShadeToony ?? 0.9, shift:Float = f._ShadeShift ?? 0.0;
 		var end = 1 + toony * (shift - 1); // The shadow goes from the shift to here
 		var mode:Int = Std.int(f._OutlineWidthMode ?? 0);
 		return {
@@ -187,21 +195,21 @@ class FoxVRMLoader {
 			shadingShiftFactor: -(shift + end) * 0.5,
 			shadingToonyFactor: 1 - (end - shift) * 0.5,
 			parametricRimColorFactor: v._RimColor ?? [0, 0, 0],
-			parametricRimFresnelPowerFactor: f._RimFresnelPower ?? 1,
-			parametricRimLiftFactor: f._RimLift ?? 0,
+			parametricRimFresnelPowerFactor: f._RimFresnelPower ?? 1.0,
+			parametricRimLiftFactor: f._RimLift ?? 0.0,
 			outlineWidthMode: mode == 0 ? "none" : "worldCoordinates",
-			outlineWidthFactor: (f._OutlineWidth ?? 0) * 0.01, // They're in centimeters
+			outlineWidthFactor: (f._OutlineWidth ?? 0.0) * 0.01, // They're in centimeters
 			outlineColorFactor: v._OutlineColor ?? [0, 0, 0]
 		};
 	}
 
-	static function addToons(data:GLTFData, toons:Array<Dynamic>) {
+	static function addToons(data:GLTFData, toons:Array<Dynamic>, ?extraShaderFlags:Array<String>) {
 		var outlines:Map<FoxMaterial, FoxMaterial> = [];
 		for(i => toon in toons) {
 			var material = data.materials.get(data.gltf.materials[i].name);
 			setToon(material, toon);
-			var size:Float = toon?.outlineWidthFactor ?? 0;
-			if(size > 0 && (toon.outlineWidthMode ?? "none") != "none") outlines.set(material, createOutline(material, size, cast toon.outlineColorFactor));
+			var size:Float = toon?.outlineWidthFactor ?? 0.0;
+			if(size > 0 && (toon.outlineWidthMode ?? "none") != "none") outlines.set(material, createOutline(material, size, cast toon.outlineColorFactor, extraShaderFlags));
 		}
 		for(object in data.nodes) if(Std.isOfType(object, FoxModel)) {
 			var model:FoxModel = cast object;
@@ -214,18 +222,18 @@ class FoxVRMLoader {
 		var shade:Array<Float> = cast toon?.shadeColorFactor ?? [1., 1., 1.];
 		// shortcut: the texture of the shadow is the one of the color, add another if a model has it different
 		material.params.set("shadeColor", [for(i in 0...3) base[i] > 0 ? Math.min(shade[i] / base[i], 1) : 0]);
-		material.params.set("shadeShift", toon?.shadingShiftFactor ?? 0);
+		material.params.set("shadeShift", toon?.shadingShiftFactor ?? 0.0);
 		material.params.set("shadeToony", toon?.shadingToonyFactor ?? 0.9);
 		var rim:Array<Float> = cast toon?.parametricRimColorFactor ?? [0., 0., 0.];
 		material.params.set("rimColor", [rim[0], rim[1], rim[2]]);
-		material.params.set("rimPower", toon?.parametricRimFresnelPowerFactor ?? 1);
-		material.params.set("rimLift", toon?.parametricRimLiftFactor ?? 0);
+		material.params.set("rimPower", toon?.parametricRimFresnelPowerFactor ?? 1.0);
+		material.params.set("rimLift", toon?.parametricRimLiftFactor ?? 0.0);
 		material.setMetallic(0);
 	}
 
 	// shortcut: it has the same width everywhere and is measured in the world, use outlineWidthMultiplyTexture if faces look bad
-	static function createOutline(material:FoxMaterial, size:Float, color:Array<Float>):FoxMaterial {
-		var outline = FoxMaterial.createCustom("foxlite/outline", ["SOLID", "UNSHADED", "NO_ALPHA_SCISSOR"]);
+	static function createOutline(material:FoxMaterial, size:Float, color:Array<Float>, ?extraShaderFlags:Array<String>):FoxMaterial {
+		var outline = FoxMaterial.createCustom("foxlite/outline", ["SOLID", "UNSHADED", "NO_ALPHA_SCISSOR"].concat(extraShaderFlags ?? []));
 		color ??= [0, 0, 0];
 		outline.params.set("color", [color[0], color[1], color[2], 1]);
 		outline.params.set("outlineSize", size);
@@ -239,7 +247,7 @@ class FoxVRMLoader {
 	static function toVector(v:Dynamic, scale:Float=1):Vector3D {
 		if(v == null) return new Vector3D();
 		if(Std.isOfType(v, Array)) return new Vector3D(v[0] * scale, v[1] * scale, v[2] * scale);
-		return new Vector3D((v.x ?? 0) * scale, (v.y ?? 0) * scale, (v.z ?? 0) * scale);
+		return new Vector3D((v.x ?? 0.0) * scale, (v.y ?? 0.0) * scale, (v.z ?? 0.0) * scale);
 	}
 
 	static function addSprings(springs:Dynamic, getBone:Dynamic->FoxBone, data:GLTFData) {
@@ -250,7 +258,7 @@ class FoxVRMLoader {
 		if(springs.colliders != null) for(collider in (springs.colliders:Array<Dynamic>)) {
 			var shape = collider.shape?.sphere ?? collider.shape?.capsule, object = data.nodes.get(collider.node);
 			colliders.push(shape == null || object == null ? null : {
-				object: object, offset: toVector(shape.offset), radius: shape.radius ?? 0, tail: collider.shape.capsule == null ? null : toVector(shape.tail)
+				object: object, offset: toVector(shape.offset), radius: shape.radius ?? 0.0, tail: collider.shape.capsule == null ? null : toVector(shape.tail)
 			});
 		}
 		for(spring in (springs.springs:Array<Dynamic>)) {
@@ -263,7 +271,7 @@ class FoxVRMLoader {
 				if(bone == null || next == null) continue;
 				var inverse = bone.transform.clone();
 				inverse.invert();
-				bone.spring = createSpring(inverse.transformVector(next.globalPosition), joint.stiffness ?? 1, joint.dragForce ?? 0.5, joint.gravityPower ?? 0, joint.gravityDir ?? [0, -1, 0], joint.hitRadius ?? 0, touched);
+				bone.spring = createSpring(inverse.transformVector(next.globalPosition), joint.stiffness ?? 1.0, joint.dragForce ?? 0.5, joint.gravityPower ?? 0.0, joint.gravityDir ?? [0, -1, 0], joint.hitRadius ?? 0.0, touched);
 			}
 		}
 	}
@@ -290,7 +298,7 @@ class FoxVRMLoader {
 					tail.normalize();
 					tail.scaleBy(0.07);
 				}
-				if(bone != null) bone.spring = createSpring(tail, group.stiffiness ?? 1, group.dragForce ?? 0.4, group.gravityPower ?? 0, group.gravityDir ?? [0, -1, 0], group.hitRadius ?? 0, touched);
+				if(bone != null) bone.spring = createSpring(tail, group.stiffiness ?? 1.0, group.dragForce ?? 0.4, group.gravityPower ?? 0.0, group.gravityDir ?? [0, -1, 0], group.hitRadius ?? 0.0, touched);
 				if(node.children != null) for(c in (node.children:Array<Int>)) add(c);
 			}
 			for(root in (group.bones:Array<Int>)) add(root);
@@ -321,7 +329,20 @@ class FoxVRM {
 	public final bones:Map<String, FoxBone> = new StringMap();
 	public final expressions:Map<String, Array<{model:FoxModel, shape:Int, weight:Float}>> = new StringMap();
 
+	/**
+		What the eyes look at, like the camera, or `null` to move them with animations
+	**/
+	public var lookAt(default, set):FoxObject = null;
+
 	final weights:Map<String, Float> = new StringMap();
+
+	// How far each eye goes: the most it's measured and how much it moves, to the inside, outside, down and up
+	var lookRanges:Array<Float>;
+	var looksWithBones:Bool;
+	var front:Int; // Where they face in Z
+	var headRest:Matrix3D;
+	var eyePlace:Vector3D;
+	final eyes:Array<{bone:FoxBone, rest:Matrix3D, parent:Matrix3D, side:Int}> = [];
 
 	public function new(scene:FoxObjectGroup) {
 		this.scene = scene;
@@ -344,6 +365,83 @@ class FoxVRM {
 			bind.model.shapeWeights[bind.shape] = Math.min(total, 1);
 		}
 		return true;
+	}
+
+	// ------------- Eyes -------------
+
+	function setLook(withBones:Bool, front:Int, offset:Vector3D, ranges:Array<Float>) {
+		var head = bones.get("head");
+		if(head == null) return;
+		looksWithBones = withBones;
+		this.front = front;
+		lookRanges = ranges;
+
+		headRest = new Matrix3D();
+		var object:FoxObject = head;
+		while(Std.isOfType(object, FoxBone)) {
+			headRest.append(FoxMathUtil.createTransform(object.position, object.rotation, object.scale));
+			object = object.parent;
+		}
+		eyePlace = headRest.transformVector(offset);
+		headRest.invert();
+		for(side => name in ["leftEye", "rightEye"]) {
+			var bone = bones.get(name);
+			if(bone == null) continue;
+			var parent = getRotation(cast bone.parent);
+			parent.invert();
+			eyes.push({bone: bone, rest: getRotation(bone), parent: parent, side: side == 0 ? 1 : -1});
+		}
+		head.onUpdate = () -> if(lookAt != null) updateEyes();
+	}
+
+	// From the model
+	static function getRotation(object:FoxObject):Matrix3D {
+		var output = new Matrix3D();
+		while(Std.isOfType(object, FoxBone)) {
+			output.append(FoxMathUtil.createBasisMatrix(object.rotation));
+			object = object.parent;
+		}
+		return output;
+	}
+
+	function set_lookAt(value:FoxObject):FoxObject {
+		if(value == null && lookAt != null) turnEyes(0, 0);
+		return lookAt = value;
+	}
+
+	function updateEyes() {
+		// The target, as if the head was in its first pose
+		var matrix = headRest.clone();
+		matrix.append(bones.get("head").transform);
+		if(!matrix.invert()) return;
+		var target = matrix.transformVector(lookAt.globalPosition).subtract(eyePlace);
+		var x = target.x * front, z = target.z * front;
+		turnEyes(Math.atan2(x, z) * FoxMathUtil.radToDeg, Math.atan2(-target.y, Math.sqrt(x * x + z * z)) * FoxMathUtil.radToDeg);
+	}
+
+	// In degrees, to its left and down
+	function turnEyes(yaw:Float, pitch:Float) {
+		if(lookRanges == null) return;
+		inline function map(angle:Float, range:Int):Float {
+			var most = lookRanges[range * 2];
+			return most > 0 ? Math.min(Math.abs(angle) / most, 1) * lookRanges[range * 2 + 1] : 0;
+		}
+		var vertical = map(pitch, pitch > 0 ? 2 : 3);
+		if(!looksWithBones) {
+			var horizontal = map(yaw, 1);
+			setExpression("lookLeft", yaw > 0 ? horizontal : 0);
+			setExpression("lookRight", yaw < 0 ? horizontal : 0);
+			setExpression("lookDown", pitch > 0 ? vertical : 0);
+			setExpression("lookUp", pitch < 0 ? vertical : 0);
+			return;
+		}
+		for(eye in eyes) {
+			var matrix = eye.rest.clone();
+			matrix.appendRotation((pitch > 0 ? vertical : -vertical) * front, Vector3D.X_AXIS);
+			matrix.appendRotation(map(yaw, yaw * eye.side > 0 ? 1 : 0) * (yaw > 0 ? 1 : -1), Vector3D.Y_AXIS);
+			matrix.append(eye.parent);
+			FoxMathUtil.eulerFromMatrix(matrix, eye.bone.rotation);
+		}
 	}
 
 	public function getExpression(name:String):Float {

@@ -872,7 +872,7 @@ class FoxRenderer {
 		if(program == null) return null;
 
 		var attributes = 0;
-		for(i => name in ["Position", "TexCoord", "Normal", "Tangent", "Color", "BoneWeight", "BoneIndex"])
+		for(i => name in ["Position", "TexCoord", "Normal", "Tangent", "Color", "BoneWeight", "BoneIndex", null, "SkinCenter", "SkinOffset"])
 			if(translated.attributes.contains('foxlite_$name')) attributes |= 1 << i; // Same order as FoxVertexBufferType
 
 		return {

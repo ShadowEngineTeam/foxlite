@@ -26,14 +26,12 @@ attribute vec4 foxlite_PrevInstanceData2;
 
 mat4 prevSkin() {
 	ivec4 index = ivec4(foxlite_BoneIndex);
-	
-	mat4 transform =
-		fox_textureBufferMat4(PREV_BONESDATA, index.x, BONESDATA_TWIDTH) * foxlite_BoneWeight.x +
-		fox_textureBufferMat4(PREV_BONESDATA, index.y, BONESDATA_TWIDTH) * foxlite_BoneWeight.y +
-		fox_textureBufferMat4(PREV_BONESDATA, index.z, BONESDATA_TWIDTH) * foxlite_BoneWeight.z +
-		fox_textureBufferMat4(PREV_BONESDATA, index.w, BONESDATA_TWIDTH) * foxlite_BoneWeight.w;
-
-	return transform;
+	return blendBones(
+		fox_textureBufferMat4(PREV_BONESDATA, index.x, BONESDATA_TWIDTH),
+		fox_textureBufferMat4(PREV_BONESDATA, index.y, BONESDATA_TWIDTH),
+		fox_textureBufferMat4(PREV_BONESDATA, index.z, BONESDATA_TWIDTH),
+		fox_textureBufferMat4(PREV_BONESDATA, index.w, BONESDATA_TWIDTH)
+	);
 }
 #endif
 

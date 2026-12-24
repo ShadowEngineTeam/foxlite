@@ -75,7 +75,7 @@ class FoxAnimationTrack<T> {
 
 	public static function getEaseWeight(weight:Float, easeType:FoxEaseType):Float {
 		return switch(easeType) {
-			case FoxEaseType.ZERO: 	  	 0;
+			case FoxEaseType.ZERO: 	  	 weight < 1 ? 0 : 1;
 			case FoxEaseType.QUAD_IN: 	  	 FlxEase.quadIn(weight);
 			case FoxEaseType.QUAD_OUT:   	 FlxEase.quadOut(weight);
 			case FoxEaseType.QUAD_INOUT: 	 FlxEase.quadInOut(weight);

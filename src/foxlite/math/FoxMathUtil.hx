@@ -510,14 +510,15 @@ class FoxMathUtil {
 		var sy = Math.sin(y);
 		var sz = Math.sin(z);
 
+		// The same order as eulerFromQuaternion()
 		var mr0 = cy * cz;
-		var mr1 = cy * sz;
-		var mr2 = -sy;
-		var mr4 = sx * sy * cz - cx * sz;
-		var mr5 = sx * sy * sz + cx * cz;
-		var mr6 = sx * cy;
-		var mr8 = cx * sy * cz + sx * sz;
-		var mr9 = cx * sy * sz - sx * cz;
+		var mr1 = cx * sz + sx * sy * cz;
+		var mr2 = sx * sz - cx * sy * cz;
+		var mr4 = -cy * sz;
+		var mr5 = cx * cz - sx * sy * sz;
+		var mr6 = sx * cz + cx * sy * sz;
+		var mr8 = sy;
+		var mr9 = -sx * cy;
 		var mr10 = cx * cy;
 
 		// Matrix -> Quaternion

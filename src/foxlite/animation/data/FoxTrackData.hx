@@ -33,7 +33,7 @@ class FoxTrackData {
 			case FoxTrackType.VECTOR3D, 
 				 FoxTrackType.VECTOR4, 
 				 FoxTrackType.QUATERNION, 
-				 FoxTrackType.EULER_ANGLES: def == null ? new Vector3D() : new Vector3D(def[0], def[1], def[2], def[3] ?? 0);
+				 FoxTrackType.EULER_ANGLES: def == null ? new Vector3D() : new Vector3D(def[0], def[1], def[2], def[3] ?? 0.0);
 			case FoxTrackType.MATRIX4: 		def == null ? new Matrix3D() : new Matrix3D(VectorFactory.Float(def));
 			case FoxTrackType.VECTOR2:		def == null ? new Vector2() : new Vector2(def[0], def[1]);
 			case FoxTrackType.FUNCTION:		def ?? ([]:Array<Dynamic>);
