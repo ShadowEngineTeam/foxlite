@@ -9,15 +9,24 @@ import openfl.display3D.textures.CubeTexture;
 
 class FoxTextureCubemap extends FoxTexture {
 
+	/**
+		Sets the pixels of one side, all sides must be squares of the same size. Mipmaps are not supported
+	**/
 	public function setSideFromBitmapData(data:BitmapData, side:FoxCubemapSide, format:Context3DTextureFormat=Context3DTextureFormat.BGRA, mipmaps:Bool=false) {
-		var tex:CubeTexture;
-		if(glTexture == null) {
-			glTexture = context.createCubeTexture(data.width, format, false, 0);
+		if(data?.image == null) return;
+		if(glTexture == null) glTexture = FoxRenderer.createTextureCubemapStorage(data.width);
+		if(data.width != glTexture.__width || data.height != glTexture.__height) {
+			FoxLog.warning("FoxTextureCubemap", 'A side of ${data.width}x${data.height} does not fit in a cubemap of size ${glTexture.__width}');
+			return;
 		}
-		tex = cast glTexture;
-		tex.uploadFromBitmapData(data, side, 0, mipmaps);
+		// Older OpenFL versions create a new texture for each side
+		var image = data.image.clone();
+		image.format = RGBA32;
+		image.premultiplied = true;
+		var bgfx = context.bgfx;
+		bgfx.updateTextureCube(glTexture.__textureID, 0, side, 0, 0, 0, data.width, data.height, bgfx.copy(image.data));
 	}
-	
+
 	public static function wrapGL(glTexture:CubeTexture):FoxTextureCubemap {
 		var texture = new FoxTextureCubemap();
 		texture.glTexture = glTexture;
