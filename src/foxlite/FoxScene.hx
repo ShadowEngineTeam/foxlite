@@ -253,6 +253,7 @@ class FoxScene extends FoxExtendableSprite {
 			var cam = foxCameras.pop();
 			cam.destroy();
 		}
+		physicsWorld?.destroy();
 		environment.destroy();
 		foxGroup.destroy();
 		disposeBuffers();

@@ -70,7 +70,7 @@ class FoxPhysicsWorldBase extends FoxBasic {
 		var it:UInt = 0;
 		while(elapsedTime >= rateMs) {
 			elapsedTime -= rateMs;
-			physicsStep(dt);
+			physicsStep(timeStep);
 			if(onPhysicsUpdate != null) onPhysicsUpdate(timeStep);
 			timeSinceLastStep = currentTime; // add subticks to this aswell?
 			++it;
