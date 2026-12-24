@@ -94,7 +94,64 @@ struct Vertex
 	uint16_t joints[4];
 	float weights[4];
 	uint32_t source; // The vertex of the file, for the shapes
+	uint32_t normalSource;
 };
+
+// All the vertices of a mesh in a frame of a geometry cache
+struct Shape
+{
+	double time;
+	std::vector<float> positions, normals;
+};
+
+static const size_t maxCacheSize = 256 << 20; // For all the ones of a file
+
+// The frames of a geometry cache, without the ones that are the same as blending the others
+struct Cache
+{
+	uint32_t level; // Of subdivision
+	float tolerance;
+	size_t numNormals;
+	std::vector<uint32_t> normalIndices;
+	std::vector<Shape> shapes, pending;
+
+	static bool isBetween(const std::vector<float> &from, const std::vector<float> &to, const std::vector<float> &values, float amount, float tolerance)
+	{
+		for (size_t i = 0; i < values.size(); ++i)
+			if (fabsf(from[i] + (to[i] - from[i]) * amount - values[i]) > tolerance)
+				return false;
+		return true;
+	}
+
+	// Returns how much memory it needed
+	size_t add(Shape &&shape, int pass)
+	{
+		float scale = (float)(1 << pass);
+		bool fits = !shapes.empty() && pending.size() < (size_t)16 << pass;
+		for (size_t i = 0; i < pending.size() && fits; ++i)
+		{
+			const Shape &from = shapes.back();
+			float amount = (float)((pending[i].time - from.time) / (shape.time - from.time));
+			fits = isBetween(from.positions, shape.positions, pending[i].positions, amount, tolerance * scale) && isBetween(from.normals, shape.normals, pending[i].normals, amount, 0.02f * scale);
+		}
+		size_t size = 0;
+		if (!fits)
+			size = finish();
+		pending.push_back(std::move(shape));
+		return size;
+	}
+
+	size_t finish()
+	{
+		if (pending.empty())
+			return 0;
+		shapes.push_back(std::move(pending.back()));
+		pending.clear();
+		return (shapes.back().positions.size() + shapes.back().normals.size()) * sizeof(float);
+	}
+};
+
+typedef std::unique_ptr<ufbx_mesh, void (*)(ufbx_mesh *)> MeshPointer;
 
 struct Converter
 {
@@ -111,7 +168,8 @@ struct Converter
 	std::map<const ufbx_node *, int> meshNodeIndices;   // The ones that have the mesh, as the skinned ones are somewhere else
 	std::map<const ufbx_texture *, int> textureIndices;
 	std::vector<std::pair<const ufbx_node *, ufbx_matrix>> bones;
-	std::map<const ufbx_mesh *, int> meshIndices;
+	std::map<const ufbx_element *, int> meshIndices; // Meshes and NURBS surfaces
+	std::map<const ufbx_mesh *, Cache> caches;
 
 	std::string unique(std::string name, const char *otherwise)
 	{
@@ -263,14 +321,16 @@ struct Converter
 		return (int)bones.size() - 1;
 	}
 
-	static bool isSkinned(const ufbx_mesh *mesh)
+	bool isSkinned(const ufbx_mesh *mesh) const
 	{
-		return mesh->skin_deformers.count > 0 && mesh->skin_deformers.data[0]->clusters.count > 0;
+		return caches.count(mesh) == 0 && mesh->skin_deformers.count > 0 && mesh->skin_deformers.data[0]->clusters.count > 0;
 	}
 
-	static std::vector<const ufbx_blend_channel *> getChannels(const ufbx_mesh *mesh)
+	std::vector<const ufbx_blend_channel *> getChannels(const ufbx_mesh *mesh) const
 	{
 		std::vector<const ufbx_blend_channel *> channels;
+		if (caches.count(mesh) > 0) // It already has everything
+			return channels;
 		for (const ufbx_blend_deformer *deformer : mesh->blend_deformers)
 			for (const ufbx_blend_channel *channel : deformer->channels)
 				if (channel->target_shape != nullptr)
@@ -278,13 +338,195 @@ struct Converter
 		return channels;
 	}
 
-	int addMesh(const ufbx_mesh *mesh)
+	// Smooth meshes are made like in the preview of the program that saved them
+	static uint32_t getLevel(const ufbx_mesh *mesh, size_t frames)
 	{
-		auto found = meshIndices.find(mesh);
+		if (mesh->subdivision_display_mode != UFBX_SUBDIVISION_DISPLAY_SMOOTH && mesh->subdivision_display_mode != UFBX_SUBDIVISION_DISPLAY_HULL_AND_SMOOTH)
+			return 0;
+		uint32_t level = std::min(mesh->subdivision_preview_levels, 8u);
+		while (level > 0 && (((uint64_t)mesh->num_indices << (level * 2)) > 4000000 || ((uint64_t)mesh->num_indices << (level * 2)) / 4 * frames * sizeof(float) * 6 > maxCacheSize))
+			--level;
+		return level;
+	}
+
+	static MeshPointer subdivide(const ufbx_mesh *mesh, uint32_t level, bool hasSkin, bool hasShapes)
+	{
+		MeshPointer result(nullptr, ufbx_free_mesh);
+		// ufbx 0.25.0 writes out of bounds with more bones than vertices
+		if (level == 0 || (hasSkin && mesh->skin_deformers.data[0]->clusters.count > mesh->num_vertices))
+			return result;
+
+		ufbx_subdivide_opts opts = {};
+		opts.boundary = mesh->subdivision_boundary;
+		opts.uv_boundary = mesh->subdivision_uv_boundary;
+		opts.evaluate_skin_weights = hasSkin;
+		opts.max_skin_weights = 4;
+		// ufbx 0.25.0 crashes in the second level when only the skin is evaluated
+		opts.evaluate_source_vertices = hasSkin || hasShapes;
+		opts.max_source_vertices = 32;
+		result.reset(ufbx_subdivide_mesh(mesh, level, &opts, nullptr));
+		return result;
+	}
+
+	void loadCaches(const ufbx_evaluate_opts &opts)
+	{
+		std::set<double> times;
+		for (const ufbx_mesh *mesh : scene->meshes)
+			for (const ufbx_cache_deformer *deformer : mesh->cache_deformers)
+			{
+				const ufbx_cache_channel *channel = deformer->external_channel;
+				if (channel == nullptr || channel->frames.count == 0 || (channel->interpretation != UFBX_CACHE_INTERPRETATION_VERTEX_POSITION && channel->interpretation != UFBX_CACHE_INTERPRETATION_POINTS))
+					continue;
+				for (const ufbx_cache_frame &frame : channel->frames)
+					times.insert(frame.time);
+				caches[mesh].level = getLevel(mesh, channel->frames.count);
+				break;
+			}
+
+		// Big ones get less exact until they fit
+		for (int pass = 0; !caches.empty() && !readCaches(opts, times, pass) && pass < 16; ++pass)
+			for (auto &cache : caches)
+				cache.second = {cache.second.level};
+	}
+
+	bool readCaches(const ufbx_evaluate_opts &opts, const std::set<double> &times, int pass)
+	{
+		size_t size = 0;
+		for (double time : times)
+		{
+			std::unique_ptr<ufbx_scene, void (*)(ufbx_scene *)> frame(ufbx_evaluate_scene(scene, scene->anim, time, &opts, nullptr), ufbx_free_scene);
+			if (frame == nullptr)
+				continue;
+			for (auto it = caches.begin(); it != caches.end();)
+			{
+				Cache &cache = it->second;
+				const ufbx_mesh *mesh = frame->meshes.data[it->first->typed_id];
+				// It's in the world if the cache is for another mesh, and it was moved by its bones
+				bool isValid = mesh->skinned_is_local && mesh->skinned_normal.exists;
+				MeshPointer smooth = subdivide(mesh, isValid ? cache.level : 0, false, false);
+				if (smooth != nullptr)
+					mesh = smooth.get();
+				else if (cache.level > 0)
+					isValid = false;
+				if (!isValid)
+				{
+					it = caches.erase(it);
+					continue;
+				}
+
+				Shape shape = {time, std::vector<float>(mesh->num_vertices * 3)};
+				if (cache.normalIndices.empty()) // They're the same in all the frames
+				{
+					cache.normalIndices.assign(mesh->skinned_normal.indices.begin(), mesh->skinned_normal.indices.end());
+					cache.numNormals = mesh->skinned_normal.values.count;
+					float size = 0;
+					for (const ufbx_vec3 &position : mesh->skinned_position.values)
+						for (int k = 0; k < 3; ++k)
+							size = std::max(size, (float)fabs(position.v[k] - mesh->skinned_position.values.data[0].v[k]));
+					cache.tolerance = size * 0.0005f;
+				}
+				shape.normals.resize(cache.numNormals * 3);
+				for (size_t i = 0; i < mesh->num_indices; ++i)
+				{
+					ufbx_vec3 position = ufbx_get_vertex_vec3(&mesh->skinned_position, i), normal = ufbx_get_vertex_vec3(&mesh->skinned_normal, i);
+					double length = sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+					for (int k = 0; k < 3; ++k)
+					{
+						shape.positions[mesh->vertex_indices.data[i] * 3 + k] = (float)position.v[k];
+						shape.normals[cache.normalIndices[i] * 3 + k] = length > 0 ? (float)(normal.v[k] / length) : 0;
+					}
+				}
+				size += cache.add(std::move(shape), pass);
+				++it;
+			}
+			if (size > maxCacheSize)
+				return false;
+		}
+		for (auto &cache : caches)
+			cache.second.finish();
+		return true;
+	}
+
+	static MeshPointer tessellate(const ufbx_nurbs_surface *surface)
+	{
+		ufbx_tessellate_surface_opts opts = {};
+		opts.span_subdivision_u = std::min(surface->span_subdivision_u, 16u); // 4 if it's 0
+		opts.span_subdivision_v = std::min(surface->span_subdivision_v, 16u);
+		return MeshPointer(ufbx_tessellate_nurbs_surface(surface, &opts, nullptr), ufbx_free_mesh);
+	}
+
+	int addCurve(const ufbx_line_curve *line)
+	{
+		std::vector<float> positions;
+		std::vector<uint32_t> indices;
+		float low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY};
+		for (const ufbx_vec3 &point : line->control_points)
+			for (int k = 0; k < 3; ++k)
+			{
+				positions.push_back((float)point.v[k]);
+				low[k] = std::min(low[k], positions.back());
+				high[k] = std::max(high[k], positions.back());
+			}
+		for (size_t i = 0; i < line->segments.count; ++i)
+		{
+			// In ufbx 0.25.0 they start at the end of the one before
+			uint32_t first = line->segments.data[i].index_begin + (i > 0 ? 1 : 0);
+			uint32_t last = line->segments.data[i].index_begin + line->segments.data[i].num_indices;
+			if (i + 1 == line->segments.count)
+				--last;
+			for (uint32_t k = first; k < last; ++k)
+			{
+				indices.push_back(line->point_indices.data[k]);
+				indices.push_back(line->point_indices.data[k + 1]);
+			}
+		}
+		if (indices.empty())
+			return -1;
+		materials.push_back("{\"name\":" + quote("Curve " + std::to_string(materials.size())) + ",\"extensions\":{\"KHR_materials_unlit\":{}},\"pbrMetallicRoughness\":{\"baseColorFactor\":" + numbers({line->color.x, line->color.y, line->color.z, 1}) + "}}");
+		meshes.push_back("{\"primitives\":[{\"mode\":1,\"attributes\":{\"POSITION\":" + std::to_string(addFloats(positions, 3, ",\"min\":" + numbers({low[0], low[1], low[2]}) + ",\"max\":" + numbers({high[0], high[1], high[2]}))) + "},\"indices\":" + std::to_string(addAccessor(indices.data(), indices.size() * 4, indices.size(), 5125, "SCALAR")) + ",\"material\":" + std::to_string(materials.size() - 1) + "}]}");
+		return (int)meshes.size() - 1;
+	}
+
+	int addMesh(const ufbx_node *node)
+	{
+		const ufbx_mesh *original = node->mesh;
+		const ufbx_element *key = original != nullptr ? &original->element : node->attrib;
+		if (key == nullptr)
+			return -1;
+		auto found = meshIndices.find(key);
 		if (found != meshIndices.end())
 			return found->second;
 
-		const ufbx_skin_deformer *skin = isSkinned(mesh) ? mesh->skin_deformers.data[0] : nullptr;
+		if (const ufbx_line_curve *line = ufbx_as_line_curve(key))
+			return meshIndices[key] = addCurve(line);
+		if (const ufbx_nurbs_curve *curve = ufbx_as_nurbs_curve(key))
+		{
+			ufbx_tessellate_curve_opts opts = {};
+			opts.span_subdivision = 8;
+			std::unique_ptr<ufbx_line_curve, void (*)(ufbx_line_curve *)> line(ufbx_tessellate_nurbs_curve(curve, &opts, nullptr), ufbx_free_line_curve);
+			if (line != nullptr)
+				line->color = ufbx_find_vec3(&curve->props, "Color", line->color);
+			return meshIndices[key] = line != nullptr ? addCurve(line.get()) : -1;
+		}
+
+		const ufbx_nurbs_surface *surface = ufbx_as_nurbs_surface(key);
+		// shortcut: ufbx doesn't read the boundaries, so trimmed surfaces are complete, cut them when it does
+		if (key->type == UFBX_ELEMENT_NURBS_TRIM_SURFACE)
+			for (const ufbx_connection &connection : key->connections_dst)
+				if (surface == nullptr)
+					surface = ufbx_as_nurbs_surface(connection.src);
+		if (original == nullptr && surface == nullptr)
+			return meshIndices[key] = -1;
+
+		auto cache = caches.find(original);
+		MeshPointer changed = original == nullptr ? tessellate(surface) : subdivide(original, cache != caches.end() ? cache->second.level : getLevel(original, 1), isSkinned(original), !getChannels(original).empty());
+		const ufbx_mesh *mesh = changed != nullptr ? changed.get() : original;
+		if (mesh == nullptr)
+			return meshIndices[key] = -1;
+		if (original == nullptr)
+			original = mesh;
+
+		const ufbx_skin_deformer *skin = isSkinned(original) ? original->skin_deformers.data[0] : nullptr;
 		std::vector<int> clusterBones;
 		ufbx_matrix toWorld = ufbx_identity_matrix, normalToWorld = ufbx_identity_matrix;
 		if (skin != nullptr)
@@ -304,7 +546,7 @@ struct Converter
 		}
 		bool isMirrored = ufbx_matrix_determinant(&toWorld) < 0;
 
-		std::vector<const ufbx_blend_channel *> channels = getChannels(mesh);
+		std::vector<const ufbx_blend_channel *> channels = getChannels(original);
 		std::vector<Json> primitives;
 		std::vector<uint32_t> corners(mesh->max_face_triangles * 3);
 
@@ -312,7 +554,7 @@ struct Converter
 		{
 			if (part.num_triangles == 0)
 				continue;
-			const ufbx_material *material = part.index < mesh->materials.count ? mesh->materials.data[part.index] : nullptr;
+			const ufbx_material *material = part.index < mesh->materials.count ? mesh->materials.data[part.index] : node->materials.count > 0 ? node->materials.data[0] : nullptr;
 			bool hasTexture = material != nullptr && textureOf(material->pbr.base_color, material->fbx.diffuse_color) != nullptr;
 			// Vertex colors are often other data when there is a texture
 			bool hasColor = mesh->vertex_color.exists && !hasTexture;
@@ -350,8 +592,10 @@ struct Converter
 							v.color[k] = (float)color.v[k];
 					}
 					v.source = mesh->vertex_indices.data[corner];
+					if (cache != caches.end())
+						v.normalSource = cache->second.normalIndices[corner];
 					if (skin != nullptr)
-						setWeights(v, skin, clusterBones);
+						setWeights(v, skin, clusterBones, mesh->subdivision_result);
 					vertices.push_back(v);
 				}
 			}
@@ -403,13 +647,20 @@ struct Converter
 			{
 				std::vector<Json> targets;
 				for (const ufbx_blend_channel *channel : channels)
-					targets.push_back(addShape(channel->target_shape, mesh, vertices, toWorld, normalToWorld));
+					targets.push_back(addShape(channel->target_shape, original, mesh->subdivision_result, vertices, toWorld, normalToWorld));
+				json += ",\"targets\":" + array(targets);
+			}
+			else if (cache != caches.end())
+			{
+				std::vector<Json> targets;
+				for (const Shape &shape : cache->second.shapes)
+					targets.push_back(addShape(shape, vertices));
 				json += ",\"targets\":" + array(targets);
 			}
 			primitives.push_back(json + "}");
 		}
 		if (primitives.empty())
-			return meshIndices[mesh] = -1;
+			return meshIndices[key] = -1;
 
 		Json json = "{\"primitives\":" + array(primitives);
 		if (!channels.empty())
@@ -423,12 +674,29 @@ struct Converter
 			json += ",\"weights\":" + array(weights) + ",\"extras\":{\"targetNames\":" + array(shapeNames) + "}";
 		}
 		meshes.push_back(json + "}");
-		return meshIndices[mesh] = (int)meshes.size() - 1;
+		return meshIndices[key] = (int)meshes.size() - 1;
 	}
 
-	static void setWeights(Vertex &v, const ufbx_skin_deformer *skin, const std::vector<int> &clusterBones)
+	static void setWeights(Vertex &v, const ufbx_skin_deformer *skin, const std::vector<int> &clusterBones, const ufbx_subdivision_result *subdivision)
 	{
 		// They come sorted, from the biggest to the smallest
+		if (subdivision != nullptr)
+		{
+			ufbx_subdivision_weight_range range = subdivision->skin_cluster_ranges.data[v.source];
+			double total = 0;
+			uint32_t count = std::min(range.num_weights, 4u);
+			for (uint32_t i = 0; i < count; ++i)
+				total += subdivision->skin_cluster_weights.data[range.weight_begin + i].weight;
+			v.joints[0] = (uint16_t)clusterBones[0];
+			v.weights[0] = 1;
+			for (uint32_t i = 0; i < count && total > 0; ++i)
+			{
+				ufbx_subdivision_weight weight = subdivision->skin_cluster_weights.data[range.weight_begin + i];
+				v.joints[i] = (uint16_t)clusterBones[weight.index];
+				v.weights[i] = (float)(weight.weight / total);
+			}
+			return;
+		}
 		ufbx_skin_vertex source = skin->vertices.data[v.source];
 		double total = 0;
 		uint32_t count = std::min(source.num_weights, 4u);
@@ -448,19 +716,45 @@ struct Converter
 		}
 	}
 
-	Json addShape(const ufbx_blend_shape *shape, const ufbx_mesh *mesh, const std::vector<Vertex> &vertices, const ufbx_matrix &toWorld, const ufbx_matrix &normalToWorld)
+	Json addShape(const Shape &shape, const std::vector<Vertex> &vertices)
+	{
+		std::vector<float> positions, normals;
+		for (const Vertex &v : vertices)
+		{
+			for (int k = 0; k < 3; ++k)
+			{
+				positions.push_back(shape.positions[v.source * 3 + k] - v.position[k]);
+				normals.push_back(shape.normals[v.normalSource * 3 + k] - v.normal[k]);
+			}
+		}
+		return "{\"POSITION\":" + std::to_string(addFloats(positions, 3)) + ",\"NORMAL\":" + std::to_string(addFloats(normals, 3)) + "}";
+	}
+
+	Json addShape(const ufbx_blend_shape *shape, const ufbx_mesh *mesh, const ufbx_subdivision_result *subdivision, const std::vector<Vertex> &vertices, const ufbx_matrix &toWorld, const ufbx_matrix &normalToWorld)
 	{
 		std::vector<int> offsets(mesh->num_vertices, -1);
 		for (size_t i = 0; i < shape->num_offsets; ++i)
 			if (shape->offset_vertices.data[i] < offsets.size())
 				offsets[shape->offset_vertices.data[i]] = (int)i;
-		bool hasNormals = shape->normal_offsets.count == shape->num_offsets && shape->num_offsets > 0;
+		bool hasNormals = subdivision == nullptr && shape->normal_offsets.count == shape->num_offsets && shape->num_offsets > 0;
 		std::vector<float> positions, normals;
 		for (const Vertex &v : vertices)
 		{
-			int offset = offsets[v.source];
+			int offset = subdivision == nullptr ? offsets[v.source] : -1;
 			ufbx_vec3 position = {0, 0, 0}, normal = {0, 0, 0};
-			if (offset >= 0)
+			if (subdivision != nullptr)
+			{
+				ufbx_subdivision_weight_range range = subdivision->source_vertex_ranges.data[v.source];
+				for (uint32_t i = 0; i < range.num_weights; ++i)
+				{
+					ufbx_subdivision_weight weight = subdivision->source_vertex_weights.data[range.weight_begin + i];
+					if (offsets[weight.index] >= 0)
+						for (int k = 0; k < 3; ++k)
+							position.v[k] += shape->position_offsets.data[offsets[weight.index]].v[k] * weight.weight;
+				}
+				position = ufbx_transform_direction(&toWorld, position);
+			}
+			else if (offset >= 0)
 			{
 				position = ufbx_transform_direction(&toWorld, shape->position_offsets.data[offset]);
 				if (hasNormals)
@@ -500,8 +794,8 @@ struct Converter
 
 	int addNode(const ufbx_node *node, std::set<const ufbx_node *> &boneNodes)
 	{
-		int mesh = node->mesh != nullptr ? addMesh(node->mesh) : -1;
-		bool isSkinnedMesh = mesh >= 0 && isSkinned(node->mesh);
+		int mesh = addMesh(node);
+		bool isSkinnedMesh = mesh >= 0 && node->mesh != nullptr && isSkinned(node->mesh);
 		std::string name = unique(toString(node->name), "Node");
 
 		if (isSkinnedMesh)
@@ -541,7 +835,8 @@ struct Converter
 		if (mesh >= 0 && !isSkinnedMesh)
 		{
 			json += ",\"mesh\":" + std::to_string(mesh);
-			meshNodeIndices[node] = index;
+			if (node->mesh != nullptr)
+				meshNodeIndices[node] = index;
 		}
 		if (!children.empty())
 			json += ",\"children\":" + array(children);
@@ -592,13 +887,13 @@ struct Converter
 		return keys.data[i].value.x + (keys.data[i + 1].value.x - keys.data[i].value.x) * amount;
 	}
 
-	void addAnimation(const ufbx_anim_stack *stack)
+	void addAnimation(const ufbx_anim *anim, const std::string &name)
 	{
 		ufbx_bake_opts opts = {};
 		opts.trim_start_time = true;
 		opts.key_reduction_enabled = true;
 		ufbx_error error;
-		std::unique_ptr<ufbx_baked_anim, void (*)(ufbx_baked_anim *)> baked(ufbx_bake_anim(scene, stack->anim, &opts, &error), ufbx_free_baked_anim);
+		std::unique_ptr<ufbx_baked_anim, void (*)(ufbx_baked_anim *)> baked(ufbx_bake_anim(scene, anim, &opts, &error), ufbx_free_baked_anim);
 		if (baked == nullptr)
 			return;
 
@@ -643,6 +938,24 @@ struct Converter
 					percents[element.element_id] = &prop.keys;
 		for (auto &meshNode : meshNodeIndices)
 		{
+			auto cache = caches.find(meshNode.first->mesh);
+			if (cache != caches.end())
+			{
+				const std::vector<Shape> &shapes = cache->second.shapes;
+				std::vector<float> times, values;
+				for (size_t i = 0; i < shapes.size(); ++i)
+				{
+					double time = shapes[i].time - std::max(anim->time_begin, 0.0); // Like opts.trim_start_time
+					if (time < 0)
+						continue;
+					times.push_back((float)time);
+					for (size_t k = 0; k < shapes.size(); ++k)
+						values.push_back(i == k ? 1.0f : 0.0f);
+				}
+				if (!times.empty())
+					add(meshNode.second, "weights", times, values, 1);
+				continue;
+			}
 			std::vector<const ufbx_blend_channel *> shapes = getChannels(meshNode.first->mesh);
 			std::set<float> times;
 			for (const ufbx_blend_channel *shape : shapes)
@@ -664,7 +977,7 @@ struct Converter
 			add(meshNode.second, "weights", std::vector<float>(times.begin(), times.end()), values, 1);
 		}
 		if (!channels.empty())
-			animations.push_back("{\"name\":" + quote(unique(toString(stack->name), "Animation")) + ",\"channels\":" + array(channels) + ",\"samplers\":" + array(samplers) + "}");
+			animations.push_back("{\"name\":" + quote(unique(name, "Animation")) + ",\"channels\":" + array(channels) + ",\"samplers\":" + array(samplers) + "}");
 	}
 
 	std::string convert()
@@ -689,7 +1002,9 @@ struct Converter
 		addSkin(boneNodes);
 		names.clear();
 		for (const ufbx_anim_stack *stack : scene->anim_stacks)
-			addAnimation(stack);
+			addAnimation(stack->anim, toString(stack->name));
+		if (scene->anim_stacks.count == 0 && !caches.empty())
+			addAnimation(scene->anim, "");
 
 		Json json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"foxlite\"},\"scene\":0,\"scenes\":[{\"nodes\":" + array(sceneNodes) + "}]";
 		auto add = [&](const char *name, const std::vector<Json> &items) {
@@ -731,7 +1046,21 @@ struct Converter
 	}
 };
 
-int foxfbx_convert(const unsigned char *data, int size)
+static bool openFile(void *open, ufbx_stream *stream, const char *path, size_t length, const ufbx_open_file_info *info)
+{
+	std::pair<ufbx_stream *, ufbx_open_file_context> file(stream, info->context);
+	stream->read_fn = nullptr;
+	((FoxFBXOpen)open)(std::string(path, length).c_str(), &file);
+	return stream->read_fn != nullptr;
+}
+
+void foxfbx_setFile(void *pointer, const unsigned char *data, int size)
+{
+	auto file = (std::pair<ufbx_stream *, ufbx_open_file_context> *)pointer;
+	ufbx_open_memory_ctx(file->first, file->second, data, size, nullptr, nullptr);
+}
+
+int foxfbx_convert(const unsigned char *data, int size, const char *name, FoxFBXOpen open)
 {
 	output.clear();
 	lastError.clear();
@@ -744,6 +1073,12 @@ int foxfbx_convert(const unsigned char *data, int size)
 	opts.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_COMPENSATE;
 	opts.generate_missing_normals = true;
 	opts.clean_skin_weights = true;
+	opts.filename = {name, strlen(name)};
+	opts.load_external_files = true; // Geometry caches and the materials of OBJ files
+	opts.ignore_missing_external_files = true;
+	opts.obj_search_mtl_by_filename = true;
+	opts.open_file_cb.fn = openFile;
+	opts.open_file_cb.user = (void *)open;
 
 	ufbx_error error;
 	std::unique_ptr<ufbx_scene, void (*)(ufbx_scene *)> scene(ufbx_load_memory(data, size, &opts, &error), ufbx_free_scene);
@@ -754,6 +1089,10 @@ int foxfbx_convert(const unsigned char *data, int size)
 	}
 	Converter converter;
 	converter.scene = scene.get();
+	ufbx_evaluate_opts evaluateOpts = {};
+	evaluateOpts.evaluate_skinning = evaluateOpts.evaluate_caches = evaluateOpts.load_external_files = true;
+	evaluateOpts.open_file_cb = opts.open_file_cb;
+	converter.loadCaches(evaluateOpts);
 	output = converter.convert();
 	if (output.size() > INT_MAX)
 	{

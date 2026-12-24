@@ -304,6 +304,7 @@ class FoxMaterial {
 		mat.name = name;
 		mat.shader = shader;
 		mat.renderPriority = renderPriority;
+		mat.renderMode = renderMode;
 		mat.lineWidth = lineWidth;
 		mat.stencil = stencil;
 		mat.environment = environment;

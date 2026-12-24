@@ -318,6 +318,19 @@ class FoxGLTFLoader {
 	static function readAccessor(gltfJson:Dynamic, buffers:Array<ByteArray>, accessor:Dynamic):Float32Array {
 		var components = getComponents(accessor.type);
 		var type:Int = accessor.componentType;
+
+		#if !js
+		// They use the memory of the file if they can, it's already kept for the vertex buffers
+		var view:Dynamic = accessor.bufferView == null ? null : gltfJson.bufferViews[accessor.bufferView];
+		if(type == AccessorComponentType.FLOAT && accessor.sparse == null && view != null && buffers[view.buffer] != null && (view.byteStride == null || view.byteStride == components * 4)) {
+			var output:ArrayBufferView = new Float32Array(null, buffers[view.buffer]);
+			output.length = (accessor.count:Int) * components;
+			output.byteLength = output.length * 4;
+			output.byteOffset = (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+			return cast output;
+		}
+		#end
+
 		var output = new Float32Array((accessor.count:Int) * components);
 
 		function read(bufferView:Int, offset:Int, type:Int, components:Int, count:Int, write:(index:Int, component:Int, value:Float)->Void) {
@@ -524,7 +537,10 @@ class FoxGLTFLoader {
 				var KHR_materials_emissive_strength:Dynamic = mat.extensions?.KHR_materials_emissive_strength;
 				var KHR_materials_unlit:Dynamic = mat.extensions?.KHR_materials_unlit;
 
-				if(KHR_materials_unlit != null) addFlag("UNSHADED");
+				if(KHR_materials_unlit != null) {
+					addFlag("UNSHADED");
+					material.setMetallic(0); // Metals are darkened even without lights
+				}
 
 				if(KHR_materials_specular?.specularColorFactor != null) {
 					var spec = KHR_materials_specular.specularColorFactor;
@@ -650,8 +666,20 @@ class FoxGLTFLoader {
 						mesh.shapeKeys.push(new FoxShapeKey(shapeNames[t] ?? 'Shape.$t', offsets("POSITION"), offsets("NORMAL"), offsets("TANGENT")));
 					}
 					if(Std.isOfType(prim.material, Int)) mesh.material = materialArray[prim.material];
-					// TODO: maybe move render mode to mesh instead of material?
-					//if(Std.isOfType(prim.mode, Int)) ;
+					var mode:Int = prim.mode ?? PrimitiveMode.TRIANGLES;
+					if(!skip && mesh.material != null && mode >= PrimitiveMode.LINES && mode <= PrimitiveMode.LINE_STRIP) {
+						// The render mode is in the material
+						mesh.material = mesh.material.copy();
+						mesh.material.renderMode = mode == PrimitiveMode.LINES ? FoxRenderer.LINES : FoxRenderer.LINE_STRIP;
+						if(mode == PrimitiveMode.LINE_LOOP) {
+							var source = mesh.buffers[FoxVertexBufferType.INDICES];
+							var read = source.getReader(false);
+							var indices = [for(i in 0...source.count) Std.int(read(i))];
+							indices.push(indices[0]);
+							mesh.buffers[FoxVertexBufferType.INDICES] = new FoxIndexBuffer(indices.length, 1);
+							mesh.setIndexBufferBig(indices);
+						}
+					}
 					meshes.push(mesh);
 				}
 			}
