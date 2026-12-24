@@ -19,7 +19,7 @@ class FoxAreaLight extends FoxPointLight {
 	override function set_range(v:Float):Float {
 		if(v == this.range) return v;
 		this.range = v;
-		FoxMathUtil.perspectiveMatrix(this.projectionMatrix, 90, 1, 0.05, this.getSdfRange());
+		FoxMathUtil.perspectiveMatrix(this.projectionMatrix, 90, 1, 0.05, this.getShadowRange());
 		return v;
 	}
 
@@ -55,42 +55,47 @@ class FoxAreaLight extends FoxPointLight {
 		sdfData.setTo(sizeX, sizeY, sizeZ);
 		sdfData.w = FoxAreaLightShape.BOX;
 		__sdfRange = Math.max(sizeX, Math.max(sizeY, sizeZ));
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
 	}
 
 	public function setTorus(radius:Float, thickness:Float) {
 		sdfData.setTo(radius, thickness, 0);
 		sdfData.w = FoxAreaLightShape.TORUS;
 		__sdfRange = radius+thickness;
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
 	}
 
 	public function setCappedTorus(radius:Float, thickness:Float, angle:Float) {
 		sdfData.setTo(radius, thickness, angle);
 		sdfData.w = FoxAreaLightShape.CAPPED_TORUS;
 		__sdfRange = radius+thickness;
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
 	}
 
 	public function setLink(radius:Float, thickness:Float, length:Float) {
 		sdfData.setTo(radius, thickness, length);
 		sdfData.w = FoxAreaLightShape.LINK;
 		__sdfRange = Math.max(radius+thickness, length);
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
 	}
 
 	public function setHexagonalPrism(thickness:Float, length:Float) {
 		sdfData.setTo(thickness, length, 0);
 		sdfData.w = FoxAreaLightShape.HEXAGONAL_PRISM;
 		__sdfRange = Math.max(thickness, length);
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
 	}
 
 	public function setSphere(radius:Float) {
 		sdfData.x = radius;
 		sdfData.w = FoxAreaLightShape.SPHERE;
 		__sdfRange = radius;
-		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getSdfRange());
+		FoxMathUtil.perspectiveMatrixClipFast(projectionMatrix, 0.05, getShadowRange());
+	}
+
+	// shortcut: the shadow is from its center, as if it was a point light, blur it more for big lights
+	function getShadowRange():Float {
+		return getSdfRange() * 10; // It's still a tenth as bright there
 	}
 
 	public function getSdfRange():Float {

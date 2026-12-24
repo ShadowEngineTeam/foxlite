@@ -1,0 +1,23 @@
+<xml>
+	<pragma once="true" />
+
+	<files id="haxe">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+	</files>
+
+	<files id="__main__">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+	</files>
+
+	<files id="foxlite-ufbx">
+		<compilerflag value="-I${haxelib:foxlite}/project/include" />
+		<compilerflag value="-I${haxelib:foxlite}/project/ufbx" />
+
+		<file name="${haxelib:foxlite}/project/ufbx/ufbx.c" />
+		<file name="${haxelib:foxlite}/project/src/FoxFBX.cpp" />
+	</files>
+
+	<target id="haxe">
+		<files id="foxlite-ufbx" />
+	</target>
+</xml>

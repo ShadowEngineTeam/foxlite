@@ -13,6 +13,7 @@ import foxlite.renderer.FoxRenderPass;
 import foxlite.renderer.FoxRenderer;
 import foxlite.system.FoxDrawTree;
 import foxlite.texture.FoxFramebuffer;
+import foxlite.texture.FoxFramebufferCubemap;
 import foxlite.environment.FoxEnvironment;
 import lime.math.Vector2;
 import openfl.geom.Matrix3D;
@@ -27,6 +28,11 @@ class FoxCamera extends FoxObject {
 	public var far(default, set):Float = 1000.0;
 	public var aspect(default, set):Float = 1;
 	public var orthogonal(default, set):Bool = false;
+
+	/**
+		If enabled, `fov` is how tall the view is when `orthogonal` is enabled, instead of how wide
+	**/
+	public var orthogonalHeight(default, set):Bool = false;
 	public var bgColor:FlxColor = 0x00000000;
 	public var __aspect:Float = 1; // Target aspect
 	//public var __destroyed:Bool = false;
@@ -41,6 +47,8 @@ class FoxCamera extends FoxObject {
 		 Any custom pass you want for this camera, add them here.
 
 		 By default, there's one pass that will render everything in group 0 on the "default" render target.
+
+		 If the target is a `FoxFramebufferCubemap`, everything around the camera is rendered to it, its rotation and `fov` aren't used.
 
 		 __Warning!__ If you create two cameras, make sure to change the output or else it'll overwrite the previous camera render!
 	**/
@@ -121,7 +129,7 @@ class FoxCamera extends FoxObject {
 				FoxMathUtil.perspectiveMatrix(projectionMatrix, fov, __aspect, near, far);
 			}
 			else {
-				FoxMathUtil.orthogonalMatrix(projectionMatrix, fov, __aspect, near, far);
+				FoxMathUtil.orthogonalMatrix(projectionMatrix, orthogonalHeight ? fov * __aspect : fov, __aspect, near, far);
 			}
 
 			if(!projectionOrigin.isZero()) {
@@ -151,7 +159,10 @@ class FoxCamera extends FoxObject {
 
 		// Always update view matrices, this takes a bit more hscript operations per frame
 		// But fixes lights not updating accordingly
+		updateInverseMatrices();
+	}
 
+	function updateInverseMatrices() {
 		// Do operations in-place
 		__invProjectionMatrix.copyRawDataFrom(projectionMatrix.rawData);//.copyFrom(projectionMatrix); 
 		FoxMathUtil.glslInverseMat4(__invProjectionMatrix);
@@ -183,8 +194,27 @@ class FoxCamera extends FoxObject {
 			if(lightData != null) pass.passShadowLights(lightData, this, drawGroups);
 			
 			// Do normal render pass
-			pass.pass(this, drawGroups, framebuffer);
+			if(framebuffer.isCubemap()) renderCubemap(pass, drawGroups, framebuffer);
+			else pass.pass(this, drawGroups, framebuffer);
 		}
+	}
+
+	static final __savedMatrices:Array<Matrix3D> = [for(_ in 0...4) new Matrix3D()];
+
+	function renderCubemap(pass:FoxRenderPass, drawGroups:Array<FoxDrawTree>, framebuffer:FoxFramebuffer) {
+		var matrices = [viewMatrix, projectionMatrix, __invViewMatrix, __invProjectionMatrix];
+		for(i => matrix in matrices) __savedMatrices[i].copyRawDataFrom(matrix.rawData);
+
+		FoxMathUtil.perspectiveMatrix(projectionMatrix, 90, 1, near, far);
+		for(side in 0...6) {
+			FoxMathUtil.cubemapViewMatrix(viewMatrix, side, globalPosition);
+			updateInverseMatrices();
+			lightData?.prepareLights(this); // They depend on where it looks at
+			pass.pass(this, drawGroups, framebuffer, side);
+		}
+
+		for(i => matrix in matrices) matrix.copyRawDataFrom(__savedMatrices[i].rawData);
+		lightData?.prepareLights(this);
 	}
 
 	public override function destroy() {
@@ -273,6 +303,12 @@ class FoxCamera extends FoxObject {
 
 	private function set_near(v:Float) {
 		this.near = v;
+		__updateProjection = true;
+		return v;
+	}
+
+	private function set_orthogonalHeight(v:Bool) {
+		this.orthogonalHeight = v;
 		__updateProjection = true;
 		return v;
 	}

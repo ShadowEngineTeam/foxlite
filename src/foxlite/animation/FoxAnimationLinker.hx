@@ -118,12 +118,14 @@ class FoxAnimationLinker extends FoxBasic {
 		link('$trackPrefix:quaternion', object, "setRotationQuaternion");
 		link('$trackPrefix:scale', object, "setScale");
 		link('$trackPrefix:position', object, "setPosition");
+		if(Std.isOfType(object, FoxModel)) link('$trackPrefix:weights', object, "shapeWeights");
 	}
 
 	public function unlinkObject(trackPrefix:String, object:FoxObject) {
 		unlink('$trackPrefix:quaternion', object, "setRotationQuaternion");
 		unlink('$trackPrefix:scale', object, "setScale");
 		unlink('$trackPrefix:position', object, "setPosition");
+		unlink('$trackPrefix:weights', object, "shapeWeights");
 	}
 
 	/**

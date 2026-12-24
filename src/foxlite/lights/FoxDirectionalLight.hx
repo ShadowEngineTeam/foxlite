@@ -14,6 +14,8 @@ class FoxDirectionalLight extends FoxBaseLight {
 	**/
 	public var shadowDistance(default, set):Float;
 
+	var __depth:Float = 512;
+
 	public function new(x:Float=0, y:Float=0, z:Float=0, color:FlxColor=0xFFFFFFFF, energy:Float=1, shadow:Bool=false, _shadowDistance:Float=100) {
 		super(x, y, z, color, energy, shadow);
 		name = "FoxDirectionalLight";
@@ -26,7 +28,9 @@ class FoxDirectionalLight extends FoxBaseLight {
 	
 	function set_shadowDistance(v:Float):Float {
 		if(v == this.shadowDistance) return v;
-		FoxMathUtil.orthogonalMatrix(this.projectionMatrix, v, 1, 0.05, 512);
+		this.shadowDistance = v;
+		__depth = Math.max(v * 4, 512);
+		FoxMathUtil.orthogonalMatrix(this.projectionMatrix, v, 1, 0.05, __depth);
 		return v;
 	}
 
@@ -39,10 +43,10 @@ class FoxDirectionalLight extends FoxBaseLight {
 		// Calculate view-projection transform, this is the POV of the light
 		if(shadow) {
 			FoxMathUtil.viewMatrixFromTransform(viewMatrix, transform);
-			viewMatrix.appendTranslation(0, 0, -256);
+			viewMatrix.appendTranslation(0, 0, -__depth / 2);
 			var p = camera.globalPosition;
 			// Move in steps to reduce aliasing warping
-			viewMatrix.prependTranslation(-Math.ffloor(p.x), Math.ffloor(p.y), -Math.ffloor(p.z));
+			viewMatrix.prependTranslation(-Math.ffloor(p.x), -Math.ffloor(p.y), -Math.ffloor(p.z));
 
 			// Projection * View
 			viewProjection.copyRawDataFrom(viewMatrix.rawData);

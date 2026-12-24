@@ -37,6 +37,7 @@ class FoxTrackData {
 			case FoxTrackType.MATRIX4: 		def == null ? new Matrix3D() : new Matrix3D(VectorFactory.Float(def));
 			case FoxTrackType.VECTOR2:		def == null ? new Vector2() : new Vector2(def[0], def[1]);
 			case FoxTrackType.FUNCTION:		def ?? ([]:Array<Dynamic>);
+			case FoxTrackType.FLOAT_ARRAY:	def ?? ([]:Array<Float>);
 			default: null;
 		}
 	}

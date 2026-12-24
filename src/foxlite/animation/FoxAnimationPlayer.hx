@@ -184,6 +184,7 @@ class FoxAnimationPlayer extends FoxAnimationLinker {
 				case FoxTrackType.COLOR:		data.value = FoxLerp.lerpColorHex(v0, v1, timeLerp);
 				case FoxTrackType.DEGREES:		data.value = FoxLerp.lerpAngleDegrees(v0, v1, timeLerp);
 				case FoxTrackType.VECTOR2: 		FoxLerp.lerp2DToOutput(v0, v1, timeLerp, data.value);
+				case FoxTrackType.FLOAT_ARRAY:	FoxLerp.lerpArrayToOutput(v0, v1, timeLerp, data.value);
 				case FoxTrackType.VECTOR4: 	 	FoxLerp.lerp4DToOutput(v0, v1, timeLerp, data.value);
 				case FoxTrackType.MATRIX4:		FoxLerp.lerpMatrix4ToOutput(v0, v1, timeLerp, data.value);
 				case FoxTrackType.VECTOR3D: 	FoxLerp.lerp3DToOutput(v0, v1, timeLerp, data.value);

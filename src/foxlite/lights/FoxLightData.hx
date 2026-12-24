@@ -43,7 +43,21 @@ class FoxLightData {
 
 	public var lightCount:Array<Int> = [0, 0, 0, 0];
 
-	public var shadowCasterData:FoxTextureBuffer = new FoxTextureBuffer((MAX_DIRECTIONAL_LIGHTS + MAX_SPOT_LIGHTS)*4, 4);
+	// The light of each uniform, by their type
+	final sentLights:Array<Array<FoxBaseLight>> = [[], [], [], []];
+
+	static inline var PROJECTOR_SIZE:Int = 20; // A matrix and a region
+
+	/**
+		The projectors of the shadows, in the same order as `shadowLights`
+	**/
+	public var shadowCasterData:FoxTextureBuffer = new FoxTextureBuffer(
+		Std.int((MAX_DIRECTIONAL_LIGHTS + MAX_SPOT_LIGHTS + (MAX_POINT_LIGHTS + MAX_AREA_LIGHTS) * 6) * PROJECTOR_SIZE / 4), 4);
+
+	var projectorCount:Int = 0;
+	var warnedFull:Bool = false;
+	final usedTiles:Array<Int> = [0, 0, 0]; // By atlas
+	final firstTiles:Array<Int> = []; // By shadow
 
 	/*
 		Shadow targets, used exclusively for shadowmaps.
@@ -55,7 +69,7 @@ class FoxLightData {
 	*/
 	public var directionalShadowAtlas = FoxFramebuffer.createShadowMap(2, 2);
 	public var spotShadowAtlas = FoxFramebuffer.createShadowMap(2, 2);
-	// Point lights and Area lights should use Cubemaps instead
+	public var pointShadowAtlas = FoxFramebuffer.createShadowMap(2, 2); // For area lights too, 6 regions each
 
 	/**
 		The max width of the whole `shadowMapAtlas`. The shadowmap will expand to this size.
@@ -152,7 +166,8 @@ class FoxLightData {
 		for(i in 0...FoxLightData.MAX_SPOT_LIGHTS) spotLightBuffer.push(new UniformSpotLight());
 		for(i in 0...FoxLightData.MAX_AREA_LIGHTS) areaLightBuffer.push(new UniformAreaLight());
 
-		var maxTexSize = FoxRenderer.getContext().bgfx.getCaps().limits.maxTextureSize;
+		// Some OpenGL ES drivers say they support more, but then everything is in the shadow
+		var maxTexSize = Std.int(Math.min(FoxRenderer.getContext().bgfx.getCaps().limits.maxTextureSize, 8192));
 		shadowMapMaxWidth = maxTexSize;
 		shadowMapMaxHeight = maxTexSize;
 		FoxRenderer.allocationsThisFrame += (
@@ -165,28 +180,20 @@ class FoxLightData {
 
 	public function prepareLights(camera:FoxCamera) {
 		shadowLights.resize(0);
+		projectorCount = 0;
+		for(i in 0...3) usedTiles[i] = 0;
 		var i:Int = 0;
 		for(light in directionalLights) {
 			if(i >= FoxLightData.MAX_DIRECTIONAL_LIGHTS) break;
 
 			var buf = directionalLightBuffer[i];
+			sentLights[FoxLightType.DIRECTIONAL][i] = light;
 			var c = buf.color;
 			c.copyFrom(light.color);
 			c.scaleBy(light.energy);
 			camera.__invViewMatrix.transformVectorToOutput(light.direction, buf.direction); // invView * direction
 
-			if(light.shadow) {
-				buf.shadowData.setTo(
-					shadowLights.length,
-					light.shadowBias,
-					light.shadowBlur
-				);
-				buf.shadowData.w = light.shadowNormalBias;
-				shadowCasterData.setMatrix4(Std.int(buf.shadowData.x)*16, light.viewProjection);
-				shadowLights.push(light);
-				buf.shadowRegion = light.shadowAtlasUV;
-			}
-			else buf.shadowData.x = -1;
+			addShadow(light, buf.shadowData);
 
 			i += 1;
 		}
@@ -197,6 +204,7 @@ class FoxLightData {
 			if(i >= FoxLightData.MAX_POINT_LIGHTS) break;
 			
 			var c = pointLightBuffer[i].color;
+			sentLights[FoxLightType.POINT][i] = light;
 			c.copyFrom(light.color);
 			c.scaleBy(light.energy);
 			c.w = light.range;
@@ -205,7 +213,7 @@ class FoxLightData {
 			camera.viewMatrix.transformVectorToOutput(light.globalPosition, p); // view * position
 			p.w = light.attenuation;
 
-			if(light.shadow) shadowLights.push(light);
+			addShadow(light, pointLightBuffer[i].shadowData);
 			i += 1;
 		}
 		lightCount[FoxLightType.POINT] = i;
@@ -215,6 +223,7 @@ class FoxLightData {
 			if(i >= FoxLightData.MAX_SPOT_LIGHTS) break;
 
 			var buf = spotLightBuffer[i];
+			sentLights[FoxLightType.SPOT][i] = light;
 			var c = buf.color;
 			c.copyFrom(light.color);
 			c.scaleBy(light.energy);
@@ -228,18 +237,7 @@ class FoxLightData {
 			camera.__invViewMatrix.transformVectorToOutput(light.direction, d); // invView * direction
 			d.w = Math.cos(light.angle * FoxMathUtil.degToRad);
 
-			if(light.shadow) {
-				buf.shadowData.setTo(
-					shadowLights.length,
-					light.shadowBias,
-					light.shadowBlur
-				);
-				buf.shadowData.w = light.shadowNormalBias;
-				shadowCasterData.setMatrix4(Std.int(buf.shadowData.x)*16, light.viewProjection);
-				shadowLights.push(light);
-				buf.shadowRegion = light.shadowAtlasUV;
-			}
-			else buf.shadowData.x = -1;
+			addShadow(light, buf.shadowData);
 			i += 1;
 		}
 		lightCount[FoxLightType.SPOT] = i;
@@ -249,6 +247,7 @@ class FoxLightData {
 			if(i >= FoxLightData.MAX_AREA_LIGHTS) break;
 
 			var c = areaLightBuffer[i].color;
+			sentLights[FoxLightType.AREA][i] = light;
 			c.copyFrom(light.color);
 			c.scaleBy(light.energy);
 			c.w = light.range;
@@ -265,121 +264,154 @@ class FoxLightData {
 			s.copyFrom(light.sdfData);
 			s.w = light.sdfData.w;
 
-			if(light.shadow) shadowLights.push(light);
+			addShadow(light, areaLightBuffer[i].shadowData);
 			i += 1;
 		}
 		lightCount[FoxLightType.AREA] = i;
 
 		// Shadowmap atlas tiling
 		if(shadowLights.length > 0) {
-			prepareShadowLights(camera);
+			prepareShadowLights();
 			shadowCasterData.updateGPU();
 		}
 	}
 
-	public function prepareShadowLights(camera:FoxCamera) {
-		var caster:Int = 0, i:Int = 0, j:Int = 0;
-		for(idx=>light in shadowLights) {
-			switch(light.getType()) {
-				case FoxLightType.DIRECTIONAL: {
-					var atlas = directionalShadowAtlas;
-					var uv = light.shadowAtlasUV;
-					var r = light.shadowAtlasRect;
+	/**
+		Puts a light in the shadow maps
 
-					// Tiles X and Y
-					r.setTo(i % tiles0, Std.int(i / tiles0), 1);
-					r.w = directionalLightShadowMapSize;
-					r.scaleBy(directionalLightShadowMapSize);
+		@param shadowData What the shader needs, its first value is -1 if it doesn't have a shadow
+	**/
+	function addShadow(light:FoxBaseLight, shadowData:Vector3D) {
+		shadowData.x = -1;
+		if(!light.shadow) return;
 
-					growShadowMapBound(atlas, Std.int(r.x + r.z), Std.int(r.y + r.w)); // Allocate shadowmap
-					
-					// UV map region
-					uv.x = r.x / atlas.width;
-					uv.y = r.y / atlas.height;
-					uv.z = uv.x + r.z / atlas.width;
-					uv.w = uv.y + r.w / atlas.height;
-					i += 1;
-				};
-				case FoxLightType.SPOT: {
-					var atlas = spotShadowAtlas;
-					var uv = light.shadowAtlasUV;
-					var r = light.shadowAtlasRect;
+		var type = light.getType(), size = getShadowMapSize(type), tiles = getTiles(type), count = light.getProjectorCount();
+		var end = usedTiles[atlasOf(type)] + count;
+		var height = Math.ceil(end / tiles) * size;
+		if(tiles == 0 || height > shadowMapMaxHeight) {
+			if(!warnedFull) FoxLog.warning("FoxLightData", "There's no space for more shadows, reduce the size of the shadow maps");
+			warnedFull = true;
+			return;
+		}
+		growShadowMapBound(getShadowAtlas(type), Std.int(Math.min(end, tiles)) * size, height);
 
-					// Tiles X and Y
-					r.setTo(i % tiles2, Std.int(i / tiles2), 1);
-					r.w = spotLightShadowMapSize;
-					r.scaleBy(spotLightShadowMapSize);
+		shadowData.setTo(projectorCount, light.shadowOpacity, light.shadowBlur);
+		shadowData.w = light.shadowNormalBias;
+		firstTiles[shadowLights.length] = end - count;
+		shadowLights.push(light);
+		usedTiles[atlasOf(type)] = end;
+		projectorCount += count;
+	}
 
-					growShadowMapBound(atlas, Std.int(r.x + r.z), Std.int(r.y + r.w)); // Allocate shadowmap
-					
-					// UV map region
-					uv.x = r.x / atlas.width;
-					uv.y = r.y / atlas.height;
-					uv.z = uv.x + r.z / atlas.width;
-					uv.w = uv.y + r.w / atlas.height;
-					i += 1;
-				};
+	/**
+		Changes a light of `shadowLights` to one of its projectors
+	**/
+	public function setProjector(index:Int, projector:Int) {
+		var light = shadowLights[index];
+		var type = light.getType(), size = getShadowMapSize(type), tiles = getTiles(type), atlas = getShadowAtlas(type);
+		light.setProjector(projector, (Math.fceil(light.shadowBlur) + 1) / size);
+
+		var tile = firstTiles[index] + projector;
+		var r = light.shadowAtlasRect;
+		r.setTo(tile % tiles, Std.int(tile / tiles), 1);
+		r.w = size;
+		r.scaleBy(size);
+
+		// UV map region
+		var uv = light.shadowAtlasUV;
+		uv.x = r.x / atlas.width;
+		uv.y = r.y / atlas.height;
+		uv.z = uv.x + r.z / atlas.width;
+		uv.w = uv.y + r.w / atlas.height;
+	}
+
+	function prepareShadowLights() {
+		var pos = 0;
+		for(i => light in shadowLights) for(projector in 0...light.getProjectorCount()) {
+			setProjector(i, projector);
+			shadowCasterData.setMatrix4(pos, light.viewProjection);
+			for(c in 0...4) { // The bias moves what's lit closer to the light
+				var z = pos + c * 4 + 2;
+				shadowCasterData.setFloat(z, shadowCasterData.getFloat(z) - 2 * light.shadowBias * shadowCasterData.getFloat(z + 1));
 			}
+			shadowCasterData.setVector4(pos + 16, light.shadowAtlasUV);
+			pos += PROJECTOR_SIZE;
 		}
 	}
 
-	public function getShadowAtlas(lightType:FoxLightType):Null<FoxFramebuffer> {
+	// Point and area lights are in the same one
+	static inline function atlasOf(type:FoxLightType):Int {
+		return type == FoxLightType.AREA ? FoxLightType.POINT : type;
+	}
+
+	public function getShadowAtlas(lightType:FoxLightType):FoxFramebuffer {
 		return switch(lightType) {
 			case FoxLightType.DIRECTIONAL: directionalShadowAtlas;
 			case FoxLightType.SPOT: spotShadowAtlas;
-			default: null;
+			default: pointShadowAtlas;
+		}
+	}
+
+	function getShadowMapSize(lightType:FoxLightType):Int {
+		return switch(lightType) {
+			case FoxLightType.DIRECTIONAL: directionalLightShadowMapSize;
+			case FoxLightType.SPOT: spotLightShadowMapSize;
+			default: pointLightShadowMapSize;
+		}
+	}
+
+	function getTiles(lightType:FoxLightType):Int {
+		return switch(lightType) {
+			case FoxLightType.DIRECTIONAL: tiles0;
+			case FoxLightType.SPOT: tiles2;
+			default: tiles1;
 		}
 	}
 
 	public function growShadowMapBound(map:FoxFramebuffer, width:Int, height:Int) {
-		if(width >= shadowMapMaxWidth || height >= shadowMapMaxHeight) {
-			throw 'Maximum shadowmap size exceeded: ${width}x${height}, limit: ${shadowMapMaxWidth}x${shadowMapMaxHeight}';
-			return;
-		}
-		if(width > map.width || height > map.height) {
-			map.resize(width, height);
-		}
+		if(width > map.width || height > map.height) map.resize(Std.int(Math.max(width, map.width)), Std.int(Math.max(height, map.height)));
 	}
 
-	public function updateShaderLights(shader:FoxShader) {
-		shader.setIntArray("lightCount", lightCount);
+	/**
+		Sends the lights to a shader
 
-		for(i in 0...lightCount[FoxLightType.DIRECTIONAL]) {
-			var packed = directionalLightBuffer[i];
+		@param only If set, the other ones are left out
+	**/
+	public function updateShaderLights(shader:FoxShader, ?only:Array<FoxBaseLight>) {
+		var counts = [0, 0, 0, 0];
+		inline function has(type:FoxLightType, i:Int):Bool return only == null || only.contains(sentLights[type][i]);
+
+		for(l in 0...lightCount[FoxLightType.DIRECTIONAL]) if(has(FoxLightType.DIRECTIONAL, l)) {
+			var packed = directionalLightBuffer[l], i = counts[FoxLightType.DIRECTIONAL]++;
 			shader.setVector4('directionalLights[$i].color', packed.color);
 			shader.setVector4('directionalLights[$i].direction', packed.direction);
 			shader.setVector4('directionalLights[$i].shadowData', packed.shadowData);
-			if(packed.shadowData.x >= 0) {
-				shader.setVector4('directionalLights[$i].shadowRegion', packed.shadowRegion);
-			}
 		}
 
-		for(i in 0...lightCount[FoxLightType.POINT]) {
-			var packed = pointLightBuffer[i];
+		for(l in 0...lightCount[FoxLightType.POINT]) if(has(FoxLightType.POINT, l)) {
+			var packed = pointLightBuffer[l], i = counts[FoxLightType.POINT]++;
 			shader.setVector4('pointLights[$i].color', packed.color);
 			shader.setVector4('pointLights[$i].position', packed.position);
-			//shader.setVector4('pointLights[$i].shadowData', packed.shadowData);
+			shader.setVector4('pointLights[$i].shadowData', packed.shadowData);
 		}
 
-		for(i in 0...lightCount[FoxLightType.SPOT]) {
-			var packed = spotLightBuffer[i];
+		for(l in 0...lightCount[FoxLightType.SPOT]) if(has(FoxLightType.SPOT, l)) {
+			var packed = spotLightBuffer[l], i = counts[FoxLightType.SPOT]++;
 			shader.setVector4('spotLights[$i].color', packed.color);
 			shader.setVector4('spotLights[$i].position', packed.position);
 			shader.setVector4('spotLights[$i].direction', packed.direction);
 			shader.setVector4('spotLights[$i].shadowData', packed.shadowData);
-			if(packed.shadowData.x >= 0) {
-				shader.setVector4('spotLights[$i].shadowRegion', packed.shadowRegion);
-			}
 		}
 
-		for(i in 0...lightCount[FoxLightType.AREA]) {
-			var packed = areaLightBuffer[i];
+		for(l in 0...lightCount[FoxLightType.AREA]) if(has(FoxLightType.AREA, l)) {
+			var packed = areaLightBuffer[l], i = counts[FoxLightType.AREA]++;
 			shader.setVector4('areaLights[$i].color', packed.color);
 			shader.setVector4('areaLights[$i].position', packed.position);
 			shader.setVector4('areaLights[$i].direction', packed.direction);
 			shader.setVector4('areaLights[$i].sdfData', packed.sdfData);
-			//shader.setVector4('spotLights[$i].shadowData', packed.shadowData);
+			shader.setVector4('areaLights[$i].shadowData', packed.shadowData);
 		}
+		shader.setIntArray("lightCount", counts);
 
 		if(shadowLights.length > 0) { // If there's at least one shadow
 			// Caster data
@@ -389,6 +421,9 @@ class FoxLightData {
 			// Directional lights
 			shader.setSampler2D('shadowtex0', directionalShadowAtlas.depthBuffer);
 			shader.setFloatArray('shadowtex0size', [1 / directionalShadowAtlas.width, 1 / directionalShadowAtlas.height]);
+			// Point and area lights
+			shader.setSampler2D('shadowtex1', pointShadowAtlas.depthBuffer);
+			shader.setFloatArray('shadowtex1size', [1 / pointShadowAtlas.width, 1 / pointShadowAtlas.height]);
 			// Spot lights
 			shader.setSampler2D('shadowtex2', spotShadowAtlas.depthBuffer);
 			shader.setFloatArray('shadowtex2size', [1 / spotShadowAtlas.width, 1 / spotShadowAtlas.height]);
@@ -397,18 +432,14 @@ class FoxLightData {
 			var i = shader.textureInput;
 			i.remove('shadowCasterData');
 			i.remove('shadowtex0');
+			i.remove('shadowtex1');
 			i.remove('shadowtex2');
 		}
 	}
 
 	public function clearShadowMaps() {
-		if(directionalLights.length > 0) {
-			FoxRenderer.setTarget(directionalShadowAtlas);
-			FoxRenderer.clear();
-		}
-
-		@:privateAccess if(orderedSpotLights.root != null) {
-			FoxRenderer.setTarget(spotShadowAtlas);
+		for(type => used in usedTiles) if(used > 0) {
+			FoxRenderer.setTarget(getShadowAtlas(type));
 			FoxRenderer.clear();
 		}
 	}
@@ -428,6 +459,7 @@ class FoxLightData {
 		areaLightBuffer.resize(0);
 		shadowCasterData.destroy();
 		directionalShadowAtlas.destroy();
+		pointShadowAtlas.destroy();
 		spotShadowAtlas.destroy();
 		lightCount = null;
 	}

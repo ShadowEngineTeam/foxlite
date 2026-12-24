@@ -67,6 +67,12 @@ class FoxAddNode extends FoxBaseNode {
 					O.setTo(A.x + B.x*factor, A.y + B.y*factor, A.z + B.z*factor);
 					O.w = A.w + B.w*factor;
 				};
+				case FoxTrackType.FLOAT_ARRAY:	{
+					final A:Array<Float> = trackA.value;
+					final B:Array<Float> = trackB.value;
+					final O:Array<Float> = output.value;
+					for(i in 0...A.length) O[i] = A[i] + (B[i] ?? 0) * factor;
+				};
 				case FoxTrackType.MATRIX4:		{
 					final A = (trackA.value:Matrix3D).rawData.__array;
 					final B = (trackB.value:Matrix3D).rawData.__array;

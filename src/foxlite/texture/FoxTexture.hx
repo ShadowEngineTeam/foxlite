@@ -210,10 +210,23 @@ class FoxTexture {
 		This may also include compressed textures with the .dds and .astc extension
 	**/
 	public static function fromImageRaw(name:String, mipmaps:Bool=false, format:Context3DTextureFormat=Context3DTextureFormat.BGRA, ?params:FoxTextureParams):FoxTexture {
+		return load(name, null, format, params);
+	}
+
+	/**
+		Loads a `FoxTexture` from the bytes of an image, like the ones inside of model files
+
+		@param name The name that it will have in the cache
+	**/
+	public static function fromImageBytes(name:String, bytes:haxe.io.Bytes, ?params:FoxTextureParams):FoxTexture {
+		return load(name, bytes, Context3DTextureFormat.BGRA, params);
+	}
+
+	static function load(name:String, bytes:haxe.io.Bytes, format:Context3DTextureFormat, params:FoxTextureParams):FoxTexture {
 		if(FoxCache.textures().exists(name)) return FoxCache.textures().get(name);
 		
 		var isDataUrl = StringTools.startsWith(name, "data:");
-		if(!Assets.exists(name) && !isDataUrl) {
+		if(bytes == null && !Assets.exists(name) && !isDataUrl) {
 			FoxLog.warning('FoxTexture', 'Could not load image: ${name} (Not found.)');
 			return null;
 		}
@@ -269,7 +282,17 @@ class FoxTexture {
 			FoxCache.textures().remove(name);
 		}
 
-		if(isDataUrl) {
+		if(Path.extension(name).toLowerCase() == "tga") onImageLoaded(FoxTGA.decode(bytes ?? Assets.getBytes(name)));
+		else if(bytes != null) {
+			if(ThreadPool.isMainThread() && !FoxRenderer.forceSyncLoading) {
+				var future = Image.loadFromBytes(bytes);
+				future.onComplete(onImageLoaded);
+				future.onError(onImageError);
+			}
+			else
+				onImageLoaded(Image.fromBytes(bytes));
+		}
+		else if(isDataUrl) {
 			// We can load it right away
 			var components = name.split(',');
 			var image = Image.fromBase64(components[1], components[0].substr(5, components[0].indexOf(';base64')-5));

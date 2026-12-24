@@ -30,7 +30,6 @@
 struct DirLight {
 	vec4 color;
 	vec4 direction;
-	vec4 shadowRegion;
 	vec4 shadowData;
 };
 
@@ -44,7 +43,6 @@ struct SpotLight {
 	vec4 color;
 	vec4 position;
 	vec4 direction;
-	vec4 shadowRegion;
 	vec4 shadowData;
 };
 
@@ -57,7 +55,7 @@ struct AreaLight {
 };
 
 #if MAX_DIRECTIONAL_LIGHTS > 0
-	uniform DirLight directionalLights[MAX_DIRECTIONAL_LIGHTS]; //  4*4 = 16 vector units
+	uniform DirLight directionalLights[MAX_DIRECTIONAL_LIGHTS]; //  4*3 = 12 vector units
 #endif
 #if MAX_POINT_LIGHTS > 0
 	uniform PointLight pointLights[MAX_POINT_LIGHTS];			// 16*3 = 48 vector units
@@ -68,7 +66,7 @@ struct AreaLight {
 #if MAX_AREA_LIGHTS > 0
 	uniform AreaLight areaLights[MAX_AREA_LIGHTS];				//  8*5 = 40 vector units
 #endif
-uniform ivec4 lightCount; 									//   +1 = 145 vec4s for lights
+uniform ivec4 lightCount; 									//   +1 = 133 vec4s for lights
 															// lightCount: x=directional, y=point, z=spot, w=area
 
 
@@ -78,6 +76,31 @@ uniform ivec4 lightCount; 									//   +1 = 145 vec4s for lights
 
 uniform vec3 ambientLight;
 
+// For the function that changes each light in simple shaders, check FoxShader.fromCode()
+#if defined(FRAGMENT) && defined(FOX_LIGHT)
+struct FoxLight {
+	vec3 color;
+	vec3 direction; // To the light. All of them are in the space of the camera
+	vec3 normal;
+	vec3 view;      // To the camera
+	float falloff;  // How much of it gets here, without the shadow
+	float shadow;   // Multiplies the light after this, 0 is in the shadow
+	float shininess;
+	vec3 diffuse;   // How much of its color the surface gets
+	vec3 specular;
+};
+void shade(inout FoxLight l);
+
+vec3 lightDirectionInfo;
+float lightFalloffInfo;
+#define LIGHT_INFO(D, F) lightDirectionInfo = -(D); lightFalloffInfo = F;
+#define HAS_SHADOW(D, L) (D[ESHADOW_CASTER] >= 0.0)
+#define ADD_LIGHT(C, S, L) shadeLight(diffuse, specular, C, S, L, normal, viewPosition, shininess)
+#else
+#define LIGHT_INFO(D, F)
+#define HAS_SHADOW(D, L) (D[ESHADOW_CASTER] >= 0.0 && L.s != 0.0)
+#define ADD_LIGHT(C, S, L) addLight(diffuse, specular, C, S * L)
+#endif
 
 // https://dev.to/alex_ricciardi/light-interaction-in-computer-graphics-reflection-and-the-blinn-phong-model-opengl-mc9
 float blinnPhong(vec3 lightDirection, vec3 viewPos, vec3 normal, float shininess) {
@@ -94,6 +117,7 @@ float blinnPhong(vec3 lightDirection, vec3 viewPos, vec3 normal, float shininess
 vec2 directionalLight(vec3 lightDir, vec3 viewPos, vec3 normal, float shininess) {
 	float diffuse = max(dot(lightDir, normal)+uScattering, 0.0);
 	float specular = blinnPhong(lightDir, viewPos, normal, shininess);
+	LIGHT_INFO(lightDir, 1.0)
 	return vec2(diffuse, specular); 
 }
 
@@ -103,7 +127,9 @@ vec2 pointLight(vec3 lightPos, float radius, float attenuation, vec3 viewPos, ve
 	float specular = blinnPhong(lightDir, viewPos, normal, shininess);
 	
 	float intensity = 1.0 - clamp(distance(lightPos.xyz, viewPos) / radius, 0.0, 1.0);
-	diffuse *= pow(intensity, attenuation);
+	float falloff = pow(intensity, attenuation);
+	diffuse *= falloff;
+	LIGHT_INFO(lightDir, falloff)
 	return vec2(diffuse, specular * diffuse);
 }
 
@@ -116,6 +142,7 @@ vec2 spotLight(vec3 lightPos, vec3 lightDirection, float range, float angle, flo
 	spotFactor = step(angle, spotFactor) * clamp((1.0 - (1.0 - spotFactor) * 1.0/(1.0 - angle)) , 0.0, 1.0);
 	// Reuse pointLight function since spot is just a constrained version of it
 	vec2 omni = pointLight(lightPos, range, attenuation, viewPos, normal, shininess);
+	LIGHT_INFO(lightDir, min(lightFalloffInfo * spotFactor, 2.0))
 	// Spot blob at surface
 	//omni = mix(omni, omni / dist, 0.25);
 		
@@ -138,7 +165,9 @@ vec2 areaLight(vec3 lightPos, vec3 lightDirection, vec4 sdfData, float range, fl
 	float diffuse = max(dot(lightDir, normal)+uScattering, 0.0);
 	float specular = blinnPhong(lightDir, viewPos, normal, shininess);
 	
-	diffuse *= pow(dist, attenuation);
+	float falloff = pow(dist, attenuation);
+	diffuse *= falloff;
+	LIGHT_INFO(lightDir, falloff)
 	return vec2(diffuse, specular * diffuse);
 }	
 
@@ -163,8 +192,18 @@ void addLight(inout vec3 diffuse, inout vec3 specular, vec3 color, vec2 light) {
 	#endif
 }
 
-vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float shininess) {
-	vec3 diffuse = ambientLight;
+#if defined(FRAGMENT) && defined(FOX_LIGHT)
+void shadeLight(inout vec3 diffuse, inout vec3 specular, vec3 color, float shadow, vec2 levels, vec3 normal, vec3 viewPosition, float shininess) {
+	FoxLight l = FoxLight(color, lightDirectionInfo, -normal, -normalize(viewPosition), lightFalloffInfo, shadow, shininess, vec3(levels.s), vec3(levels.t));
+	shade(l);
+	diffuse += l.diffuse * l.color * l.shadow;
+	specular += l.specular * l.color * l.shadow;
+}
+#endif
+
+// @param diffuse How much light it got
+vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float shininess, vec3 ambient, out vec3 diffuse) {
+	diffuse = ambient;
 	vec3 specular = vec3(0);
 
 	// Dynamic iterator values are not supported in some WebGL implementations...
@@ -177,11 +216,11 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = directionalLight(L.direction.xyz, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
-		if(L.shadowData[ESHADOW_CASTER] >= 0.0 && levels.s != 0.0) shadow = shadowDirectional(directionalShadowLightSpace[i], L.shadowRegion, L.shadowData[ESHADOW_BLUR]);
+		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowDirectional(viewPosition, -L.direction.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		addLight(diffuse, specular, L.color.rgb, shadow * levels);
+		ADD_LIGHT(L.color.rgb, shadow, levels);
 	}
 	#endif
 
@@ -189,13 +228,14 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 	for(int i = 0; i < MAX_POINT_LIGHTS; ++i) {
 		if(i >= lightCount[LIGHT_POINT]) break;
 		PointLight L = pointLights[i];
+		vec2 levels = pointLight(L.position.xyz, L.color.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
-		if(L.shadowData[ESHADOW_CASTER] >= 0.0) shadow = shadowPointCubemap(pointShadowLightSpace[0]);
+		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowPoint(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		addLight(diffuse, specular, L.color.rgb, shadow * pointLight(L.position.xyz, L.color.w, L.position.w, viewPosition, normal, shininess));
+		ADD_LIGHT(L.color.rgb, shadow, levels);
 	}
 	#endif
 
@@ -206,11 +246,11 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = spotLight(L.position.xyz, L.direction.xyz, L.color.w, L.direction.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
-		if(L.shadowData[ESHADOW_CASTER] >= 0.0 && levels.s != 0.0) shadow = shadowSpot(spotShadowLightSpace[i], L.shadowRegion, L.shadowData[ESHADOW_BIAS], L.shadowData[ESHADOW_BLUR]);
+		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowSpot(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		addLight(diffuse, specular, L.color.rgb, shadow * levels);
+		ADD_LIGHT(L.color.rgb, shadow, levels);
 	}
 	#endif
 
@@ -218,17 +258,23 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 	for(int i = 0; i < MAX_AREA_LIGHTS; ++i) {
 		if(i >= lightCount[LIGHT_AREA]) break;
 		AreaLight L = areaLights[i];
+		vec2 levels = areaLight(L.position.xyz, L.direction.xyz, L.sdfData, L.color.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
-		if(L.shadowData[ESHADOW_CASTER] >= 0.0) shadow = shadowArea(areaShadowLightSpace[0]);
+		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowPoint(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		addLight(diffuse, specular, L.color.rgb, shadow * areaLight(L.position.xyz, L.direction.xyz, L.sdfData, L.color.w, L.position.w, viewPosition, normal, shininess));
+		ADD_LIGHT(L.color.rgb, shadow, levels);
 	}
 	#endif
 
 	unlit *= diffuse;
 	return unlit + specular * lightSpecular;
+}
+
+vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float shininess) {
+	vec3 diffuse;
+	return light(unlit, normal, viewPosition, lightSpecular, shininess, ambientLight, diffuse);
 }
 #endif

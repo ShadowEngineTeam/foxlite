@@ -3,6 +3,9 @@
 uniform sampler2D bitmap;	   // Albedo
 #ifdef NORMAL_MAP
 uniform sampler2D normalMap;   // Normals
+#ifdef NORMAL_SCALE
+uniform float normalScale;
+#endif
 #endif
 #ifdef EMISSIVE_MAP
 uniform sampler2D emissiveMap; // Emissive
@@ -26,6 +29,16 @@ const float uIOR = 1.5;
 // UV suff
 uniform vec2 uvScale;
 uniform vec2 uvOffset;
+uniform float uvRotation; // In radians, around the center of the texture
+
+vec2 transformUV(vec2 uv) {
+	if(uvRotation != 0.0) {
+		float s = sin(uvRotation), c = cos(uvRotation);
+		uv -= 0.5;
+		uv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c) + 0.5;
+	}
+	return uv * uvScale + uvOffset;
+}
 
 // Color and rendering
 #ifndef NO_ALPHA_SCISSOR

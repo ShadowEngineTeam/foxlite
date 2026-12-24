@@ -46,6 +46,7 @@ class FoxMixNode extends FoxBaseNode {
 				case FoxTrackType.COLOR:		output.value = FoxLerp.lerpColorHex(trackA.value, trackB.value, factor);
 				case FoxTrackType.DEGREES:		output.value = FoxLerp.lerpAngleDegrees(trackA.value, trackB.value, factor);
 				case FoxTrackType.VECTOR2: 		FoxLerp.lerp2DToOutput(trackA.value, trackB.value, factor, output.value);
+				case FoxTrackType.FLOAT_ARRAY:	FoxLerp.lerpArrayToOutput(trackA.value, trackB.value, factor, output.value);
 				case FoxTrackType.VECTOR4: 	 	FoxLerp.lerp4DToOutput(trackA.value, trackB.value, factor, output.value);
 				case FoxTrackType.MATRIX4:		FoxLerp.lerpMatrix4ToOutput(trackA.value, trackB.value, factor, output.value);
 				case FoxTrackType.VECTOR3D: 	FoxLerp.lerp3DToOutput(trackA.value, trackB.value, factor, output.value);

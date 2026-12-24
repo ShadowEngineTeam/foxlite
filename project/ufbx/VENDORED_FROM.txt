@@ -1,0 +1,4 @@
+https://github.com/ufbx/ufbx
+v0.25.0 (29903ab594e6c569e41ec1bf683aff23a5356116)
+
+Only ufbx.c, ufbx.h and LICENSE, without changes. It is built by project/ufbx.xml.

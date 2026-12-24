@@ -27,6 +27,7 @@ class FoxTrackLinkData {
 				 FoxTrackType.FLOAT,
 				 FoxTrackType.BOOL,
 				 FoxTrackType.INT, 
+				 FoxTrackType.FLOAT_ARRAY,
 				 FoxTrackType.COLOR: { // For tracks with atomic types we just want to assign
 					if(isFunction) Reflect.callMethod(object, Reflect.getProperty(object, property), [data.value]); 
 					else Reflect.setProperty(object, property, data.value);

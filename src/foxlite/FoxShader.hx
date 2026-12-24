@@ -197,14 +197,24 @@ class FoxShader {
 		}
 
 		void fragment(inout FoxSurface s) {
-			s.color.rgb *= vec3(s.uv, 1.0); // Also `normal`, `roughness`, `metallic`, `specular` and `emission`
+			s.color.rgb *= vec3(s.uv, 1.0); // Also `normal`, `roughness`, `metallic`, `specular`, `emission` and `ambient`
+		}
+
+		// For each light, for example to make cartoons
+		void shade(inout FoxLight l) {
+			l.diffuse = step(0.5, l.diffuse); // Also `specular` and `color`
+		}
+
+		// After the lights and the reflections, before the fog
+		void finish(inout vec4 color, FoxSurface s) {
+			color.rgb = 1.0 - color.rgb;
 		}
 		```
 
 		Files can be used too: `fromAsset("wave")` loads `shaders/wave.glsl` if there's no `wave.vert` and `wave.frag`.
 
 		@param base The shader to change, `BASIC` or `MINIMAL`. It can also be in the code: `#pragma base foxlite/minimal`.
-		`MINIMAL` only uses the `color` and `emission` of a surface.
+		`MINIMAL` only uses the `color` and `emission` of a surface, and doesn't have `shade` and `finish`.
 	**/
 	public static function fromCode(code:String, ?flags:Array<String>, ?base:String, ?output:FoxShader):FoxShader {
 		var comments = new EReg("/\\*[\\s\\S]*?\\*/|//[^\n]*", "g");
@@ -223,15 +233,21 @@ class FoxShader {
 			return null;
 		}
 		return FoxShader.fromSources(
-			addCode(Assets.getText(vert), code, "vertex", "fragment", "FOX_VERTEX"),
-			addCode(Assets.getText(frag), code, "fragment", "vertex", "FOX_FRAGMENT"),
+			addCode(Assets.getText(vert), code, true),
+			addCode(Assets.getText(frag), code, false),
 			flags, output);
 	}
 
-	static function addCode(source:String, code:String, own:String, other:String, define:String):String {
-		// The function of the other stage uses things that this one doesn't have
-		var start = findFunction(code, other);
-		if(start != -1) {
+	static function addCode(source:String, code:String, isVertex:Bool):String {
+		var defines = "";
+		for(name in ["vertex", "fragment", "shade", "finish"]) {
+			var start = findFunction(code, name);
+			if(start == -1) continue;
+			if((name == "vertex") == isVertex) {
+				defines += "\n#define " + (name == "shade" ? "FOX_LIGHT" : 'FOX_${name.toUpperCase()}');
+				continue;
+			}
+			// The functions of the other stage use things that this one doesn't have
 			var end = code.indexOf("{", start), depth = 0;
 			while(end != -1 && end < code.length) {
 				var char = code.charAt(end++);
@@ -244,7 +260,7 @@ class FoxShader {
 		if(source.indexOf(PRAGMA_FOXCODE) == -1) FoxLog.warning('FoxShader', 'The base shader has no "$PRAGMA_FOXCODE"');
 		var parts = source.split(PRAGMA_FOXCODE);
 		// What it includes has to be after the flags too, but the define goes with them
-		return StringTools.replace(parts.shift(), PRAGMA_FOXFLAGS, PRAGMA_FOXFLAGS + (findFunction(code, own) != -1 ? '\n#define $define' : ""))
+		return StringTools.replace(parts.shift(), PRAGMA_FOXFLAGS, PRAGMA_FOXFLAGS + defines)
 			+ (parts.length > 0 ? code + parts.join("") : "");
 	}
 

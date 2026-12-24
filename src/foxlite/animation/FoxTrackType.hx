@@ -16,6 +16,7 @@ abstract FoxTrackType(Int) from Int to Int {
 	public inline static final COLOR = 12;
 	public inline static final MATRIX3 = 13;
 	public inline static final MATRIX2 = 14; // closer to 2x2 matrix
+	public inline static final FLOAT_ARRAY = 15; // Shape key weights
 
 	@:from public static function fromString(type:String):FoxTrackType {
 		type = type.toLowerCase();
@@ -35,6 +36,7 @@ abstract FoxTrackType(Int) from Int to Int {
 			case "color": FoxTrackType.COLOR;
 			case "matrix3": FoxTrackType.MATRIX3;
 			case "matrix2": FoxTrackType.MATRIX2;
+			case "float_array": FoxTrackType.FLOAT_ARRAY;
 			default: -1;
 		}
 	}
@@ -56,6 +58,7 @@ abstract FoxTrackType(Int) from Int to Int {
 			case FoxTrackType.COLOR: "color";
 			case FoxTrackType.MATRIX3: "matrix3";
 			case FoxTrackType.MATRIX2: "matrix2";
+			case FoxTrackType.FLOAT_ARRAY: "float_array";
 			default: "";
 		}
 	}

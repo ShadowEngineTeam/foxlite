@@ -66,6 +66,11 @@ class FoxLerp {
 		return output;
 	}
 
+	public static function lerpArrayToOutput(a:Array<Float>, b:Array<Float>, w:Float, output:Array<Float>):Array<Float> {
+		for(i in 0...a.length) output[i] = FlxMath.lerp(a[i], b[i] ?? 0, w);
+		return output;
+	}
+
 	public static function lerp3D(a:Vector3D, b:Vector3D, w:Float):Vector3D {
 		FoxRenderer.allocationsThisFrame += 1;
 		return new Vector3D(

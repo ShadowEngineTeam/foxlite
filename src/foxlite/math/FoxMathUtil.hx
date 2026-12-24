@@ -192,6 +192,30 @@ class FoxMathUtil {
 		return output;
 	}
 
+	/**
+		The view matrix to render one side of a cubemap from a position
+	**/
+	public static function cubemapViewMatrix(output:Matrix3D, side:FoxCubemapSide, position:Vector3D):Matrix3D {
+		var x = 0.0, y = 0.0, z = 0.0, upY = -1.0, upZ = 0.0;
+		switch(side) {
+			case FoxCubemapSide.RIGHT: x = 1;
+			case FoxCubemapSide.LEFT: x = -1;
+			case FoxCubemapSide.TOP: y = 1; upY = 0; upZ = 1;
+			case FoxCubemapSide.BOTTOM: y = -1; upY = 0; upZ = -1;
+			case FoxCubemapSide.BACK: z = 1;
+			default: z = -1;
+		}
+		var rightX = y * upZ - z * upY, rightY = -x * upZ, rightZ = x * upY; // cross(direction, up)
+
+		output.copyRawDataFrom(MATRIX_IDENTITY);
+		final a = output.rawData.__array;
+		a[0] = rightX; a[4] = rightY; a[8] = rightZ;
+		a[1] = 0; a[5] = upY; a[9] = upZ;
+		a[2] = -x; a[6] = -y; a[10] = -z;
+		for(i in 0...3) a[12 + i] = -(a[i] * position.x + a[4 + i] * position.y + a[8 + i] * position.z);
+		return output;
+	}
+
 	public static function createTransform(pos:Vector3D, rotEuler:Vector3D, scale:Vector3D, eulerOrder:EulerOrder=0):Matrix3D {
 		FoxRenderer.allocationsThisFrame += 1;
 		return transformMatrix(new Matrix3D(), pos, rotEuler, scale, eulerOrder);
@@ -395,7 +419,7 @@ class FoxMathUtil {
 		var e = output ?? new Vector3D();
 
 		if(scale == null) {
-			e.y = Math.asin(mt[8]);
+			e.y = Math.asin(glslClamp(mt[8], -1, 1));
 			if(Math.abs(mt[8]) < 0.9999999) {
 				e.x = Math.atan2(-mt[9], mt[10]);
 				e.z = Math.atan2(-mt[4], mt[0]);
@@ -408,7 +432,7 @@ class FoxMathUtil {
 		}
 		
 		// With scale applied
-		e.y = Math.asin(mt[8] / scale.z);
+		e.y = Math.asin(glslClamp(mt[8] / scale.z, -1, 1));
 		if(Math.abs(mt[8] / scale.z) < 0.9999999) {
 			e.x = Math.atan2(-mt[9] / scale.z, mt[10] / scale.z);
 			e.z = Math.atan2(-mt[4] / scale.y, mt[0] / scale.x);
@@ -440,7 +464,7 @@ class FoxMathUtil {
 			m9 = 2 * y * z - 2 * w * x,
 			m10 = 1 - 2 * x * x - 2 * y * y;
 
-		e.y = Math.asin(m8);
+		e.y = Math.asin(glslClamp(m8, -1, 1));
 		if(Math.abs(m8) < 0.9999999) {
 			e.x = Math.atan2(-m9, m10);
 			e.z = Math.atan2(-m4, m0);

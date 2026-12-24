@@ -65,6 +65,20 @@ class FoxLoaderUtil {
 	}
 	
 	/**
+		Model files often have the paths of the computer that made them, this uses the images that are next to the model instead
+	**/
+	public static function findImages(gltfJson:Dynamic, directory:String) {
+		if(gltfJson.images != null) for(image in (gltfJson.images:Array<Dynamic>)) if(image.uri != null) {
+			var uri = StringTools.urlDecode(image.uri);
+			var file = uri.substr(uri.lastIndexOf("/") + 1);
+			for(path in [uri, file, 'textures/$file']) if(Assets.exists(filePath('$directory/$path'))) {
+				image.uri = StringTools.urlEncode(path);
+				break;
+			}
+		}
+	}
+
+	/**
 		Iterates a String for each line separated by `sep`
 
 		@param s The input String

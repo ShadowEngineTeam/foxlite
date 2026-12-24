@@ -17,6 +17,11 @@ class FoxObject extends FoxBasic {
 	public var rotation:Vector3D = new Vector3D();
 	public var scale:Vector3D = new Vector3D(1, 1, 1);
 
+	/**
+		If set, it's the point that stays in place when this object is rotated or scaled, in its own space
+	**/
+	public var pivot:Vector3D = null;
+
 	// Convenience variables, Flixel-like
 	public var x(get, set):Float;
 	public var y(get, set):Float;
@@ -138,6 +143,10 @@ class FoxObject extends FoxBasic {
 		super.update(dt);
 		// Calculations must happen for parent every time
 		FoxMathUtil.transformMatrix(transform, position, rotation, scale, rotationOrder);
+		if(pivot != null) {
+			transform.prependTranslation(-pivot.x, -pivot.y, -pivot.z);
+			transform.appendTranslation(pivot.x, pivot.y, pivot.z);
+		}
 		if(parent != null) {
 			if(!parent.__destroyed) transform.append(parent.transform);
 			else parent = null;

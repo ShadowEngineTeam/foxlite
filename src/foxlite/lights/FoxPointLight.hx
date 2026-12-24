@@ -25,27 +25,24 @@ class FoxPointLight extends FoxBaseLight {
 		this.range = range;
 		this.attenuation = attenuation;
 		name = "FoxPointLight";
-		range = 5;
+		shadowNormalBias = 0.02;
 	}
 
 	public override function getType():FoxLightType {
 		return FoxLightType.POINT;
 	}
 
-	public override function update(dt:Float) {
-		super.update(dt);
-		// Calculate view-projection transform, this is the POV of the light
-		if(shadow) {
-			//FoxMathUtil.viewMatrixFromTransform(viewMatrix, transform);
-			FoxMathUtil.fastIdentity(viewMatrix);
-			var p = transform.position;
-			// Move light, just don't rotate or scale
-			viewMatrix.appendTranslation(-p.x, -p.y, -p.z);
-			//viewMatrix.rawData.set(15, 1);
-			viewProjection.copyRawDataFrom(viewMatrix.rawData);
-			// We don't need to append projection if we're using dual paraboloid
-			//viewProjection.append(projectionMatrix);
-		}
+	public override function getProjectorCount():Int {
+		return 6;
+	}
+
+	// One for each side of a cube around it, it doesn't rotate with the light
+	public override function setProjector(index:Int, border:Float=0) {
+		FoxMathUtil.cubemapViewMatrix(viewMatrix, index, globalPosition);
+		var projection = projectionMatrix.rawData.__array;
+		projection[0] = projection[5] = 1 - border * 2; // The FOV is 90, a bit more fits in it
+		viewProjection.copyRawDataFrom(viewMatrix.rawData);
+		viewProjection.append(projectionMatrix);
 	}
 
 	public override function draw(camera:FoxCamera) {

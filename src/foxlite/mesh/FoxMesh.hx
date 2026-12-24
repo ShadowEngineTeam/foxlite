@@ -42,6 +42,16 @@ class FoxMesh {
 	var __generatedLods:Array<FoxIndexBuffer> = [];
 
 	/**
+		The shapes this mesh can blend to, models choose how much of each one with `shapeWeights`
+	**/
+	public var shapeKeys:Array<FoxShapeKey> = [];
+
+	// The buffers without shapes and the ones that replace them, by FoxVertexBufferType
+	var __shapeSources:Array<FoxVertexBuffer> = null;
+	var __shapeWeights:Array<Float> = [];
+	var __shapeBounds:BoundingBox = null;
+
+	/**
 		The buffer usage pattern for optimization purposes. Set it to true if you're updating mesh buffers constantly
 
 		__Note:__ This will be applied on the next call to `setArrays()`.
@@ -176,6 +186,7 @@ class FoxMesh {
 	public function setArrays(?vertices:Array<Float>, ?uvtData:Array<Float>, ?indices:Array<Int>, ?material_:FoxMaterial, ?normals:Array<Float>, ?colors:Array<Float>, ?weights:Array<Float>, ?influences:Array<Int>, bigIndices:Bool=false, bigInfluence:Bool=false) {
 		if(material_ != null) material = material_;
 		disposeGeneratedLods();
+		disposeShapes();
 
 		if(vertices?.length > 0) {
 			disposeBuffer(FoxVertexBufferType.VERTICES);
@@ -350,7 +361,9 @@ class FoxMesh {
 			v0.normalize();
 
 			// Use angle between projected v1 and v2 as weight
-			var angle:Float = Math.acos(v1.dotProduct(v2) / (v1.length * v2.length));
+			var size = v1.length * v2.length;
+			if(size == 0) continue;
+			var angle:Float = Math.acos(Math.max(-1, Math.min(1, v1.dotProduct(v2) / size)));
 			v0.scaleBy(angle);
 			// Initialize (for dynamic targets)
 			tangents[tg  ] += v0.x;
@@ -372,6 +385,86 @@ class FoxMesh {
 		}
 
 		return tangents;
+	}
+
+	/**
+		Blends the shape keys, does nothing if the weights are the same as the last time.
+
+		Models that share a mesh also share its shapes, give each one a `copy()` if they need different weights.
+
+		@param weights How much of each shape key to use
+		@returns If the shape changed
+	**/
+	public function applyShapeWeights(weights:Array<Float>):Bool {
+		var changed = false;
+		for(i in 0...shapeKeys.length) {
+			var weight = weights[i] ?? 0;
+			if((__shapeWeights[i] ?? 0) != weight) changed = true;
+			__shapeWeights[i] = weight;
+		}
+		if(!changed || !loaded) return false;
+
+		// shortcut: blended on the CPU, move it to the vertex shader if many big meshes change every frame
+		if(__shapeSources == null) {
+			__shapeSources = buffers.copy();
+			__shapeBounds = bounds;
+			for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+				var source = buffers[type];
+				if(source == null || !source.loaded) continue;
+				var buffer = new FoxVertexBuffer(source.count, source.components, true);
+				buffer.uploadFromTypedArray(new Float32Array(source.count * source.components));
+				__replaceBuffer(type, buffer);
+			}
+		}
+
+		for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+			var source = __shapeSources[type];
+			if(source == null || !source.loaded) continue;
+			var size = source.components;
+			var output:Float32Array = cast buffers[type].data;
+			var read = source.getReader(source.normalized);
+			for(i in 0...source.count * size) output[i] = read(i);
+
+			for(k => key in shapeKeys) {
+				var weight = __shapeWeights[k];
+				var offsets = switch(type) {
+					case FoxVertexBufferType.VERTICES: key.vertices;
+					case FoxVertexBufferType.NORMALS: key.normals;
+					default: key.tangents;
+				}
+				if(weight == 0 || offsets == null) continue;
+				for(v in 0...FlxMath.minInt(source.count, Std.int(offsets.length / 3)))
+					for(c in 0...3) output[v * size + c] += offsets[v * 3 + c] * weight;
+			}
+			buffers[type].updateFromTypedArray(output);
+			if(type == FoxVertexBufferType.VERTICES) {
+				bounds = null; // The other one can be shared
+				calculateBounds(output);
+			}
+		}
+		return true;
+	}
+
+	/**
+		Goes back to the original shape, and frees what `applyShapeWeights()` made
+	**/
+	public function disposeShapes() {
+		__shapeWeights = [];
+		if(__shapeSources == null) return;
+		for(type in [FoxVertexBufferType.VERTICES, FoxVertexBufferType.NORMALS, FoxVertexBufferType.TANGENTS]) {
+			if(buffers[type] == __shapeSources[type]) continue;
+			buffers[type].dispose();
+			__replaceBuffer(type, __shapeSources[type]);
+		}
+		bounds = __shapeBounds;
+		__shapeSources = null;
+	}
+
+	// Generated LODs use the same vertices
+	function __replaceBuffer(type:Int, buffer:FoxVertexBuffer) {
+		var previous = buffers[type];
+		for(lod in lods) if(lod[type] == previous) lod[type] = buffer;
+		buffers[type] = buffer;
 	}
 
 	/**
@@ -472,17 +565,19 @@ class FoxMesh {
 	**/
 	public function copy():FoxMesh {
 		var mesh = new FoxMesh();
-		mesh.buffers = buffers.copy();
-		mesh.lods = lods.copy();
-		mesh.lods[0] = mesh.buffers;
+		mesh.lods = [for(lod in lods) lod.copy()];
+		mesh.buffers = mesh.lods[0];
+		if(__shapeSources != null) for(type in 0...FoxVertexBufferType.INDICES) mesh.__replaceBuffer(type, __shapeSources[type]);
+		mesh.shapeKeys = shapeKeys;
 		mesh.material = material;
 		mesh.assetsKey = null;
-		mesh.bounds = bounds;
+		mesh.bounds = __shapeSources != null ? __shapeBounds : bounds;
 		mesh.__isCopy = true;
 		return mesh;
 	}
 
 	public function destroy() {
+		disposeShapes();
 		if(__isCopy) return;
 		disposeGeneratedLods();
 		for(b in buffers) b?.dispose();

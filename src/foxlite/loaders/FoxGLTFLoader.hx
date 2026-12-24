@@ -20,6 +20,7 @@ import foxlite.material.FoxTriangleFace;
 import foxlite.material.FoxBlendMode;
 import foxlite.math.FoxMathUtil;
 import foxlite.mesh.FoxMesh;
+import foxlite.mesh.FoxShapeKey;
 import foxlite.mesh.buffer.FoxVertexBufferType;
 import foxlite.mesh.buffer.FoxVertexBuffer;
 import foxlite.mesh.buffer.FoxIndexBuffer;
@@ -46,9 +47,7 @@ import lime.utils.Int8Array;
 import lime.utils.UInt8ClampedArray;
 import lime.utils.ArrayBufferView;
 import lime.math.Vector2;
-import lime.graphics.Image;
 import lime.system.Endian;
-import lime.system.ThreadPool;
 import lime.utils.Assets;
 
 import openfl.geom.Vector3D;
@@ -113,7 +112,8 @@ typedef GLTFData = {
 	?animations:Map<String, FoxAnimation>, 
 	?skins:Array<FoxSkinData>,
 	gltf:Dynamic,
-	scenes:Array<FoxObjectGroup>
+	scenes:Array<FoxObjectGroup>,
+	?nodes:Map<Int, FoxObject> // The objects and bones of the nodes of the file
 }
 
 class FoxGLTFLoader {
@@ -193,11 +193,20 @@ class FoxGLTFLoader {
 			return null;
 		}
 		
-		var glb:ByteArray = Assets.getBytes(path);
-		if(glb == null) {
+		var file = readBinary(name, Assets.getBytes(path));
+		if(file == null) return null;
+
+		var data = _processData(name, file.json, file.buffers, extraShaderFlags, customShaderPath);
+		for(b in file.buffers) b.clear(); // Free memory
+		return data;
+	}
+
+	@:noCompletion public static function readBinary(name:String, glb:ByteArray):{json:Dynamic, buffers:Array<ByteArray>} {
+		if(glb == null || glb.length < 20) {
 			FoxLog.warning('FoxGLTFLoader', 'Could not load "$name" (Load error.)');
 			return null;
 		}
+		glb.endian = Endian.LITTLE_ENDIAN;
 
 		// GLB header checks
 		if(glb.readUTFBytes(4) != "glTF") {
@@ -220,7 +229,8 @@ class FoxGLTFLoader {
 		}
 
 		var gltfJson:Dynamic = Json.parse(glb.readUTFBytes(jsonLength));
-		
+		if(glb.bytesAvailable < 8) return {json: gltfJson, buffers: []};
+
 		var binLength:UInt = glb.readUnsignedInt(); // embedded .bin size
 		glb.position += 4; // Skip BIN header
 
@@ -232,17 +242,144 @@ class FoxGLTFLoader {
 		var dataArray = Bytes.alloc(binLength);
 		glb.readBytes(dataArray, 0, binLength);
 
-		var buffers:Array<ByteArray> = [dataArray];
+		return {json: gltfJson, buffers: [dataArray]};
+	}
 
-		var data = _processData(name, gltfJson, buffers, extraShaderFlags, customShaderPath);
-		
-		for(b in buffers) b.clear(); // Free memory
-		return data;
+	static function getParents(gltfJson:Dynamic):Array<Null<Int>> {
+		var nodes:Array<Dynamic> = gltfJson.nodes ?? [];
+		var parents:Array<Null<Int>> = [for(_ in nodes) null];
+		for(i => node in nodes) if(Std.isOfType(node.children, Array)) for(c in (node.children:Array<Int>)) {
+			if(parents[c] != null) FoxLog.warning('FoxGLTFLoader', 'Node ${parents[c]} ($c) already has a parent!');
+			parents[c] = i;
+		}
+		return parents;
+	}
+
+	/**
+		Changes what is allowed in a glTF but isn't supported as it is: names that are missing or repeated,
+		matrices instead of components and skins that don't have all the bones that move them
+	**/
+	static function prepare(gltfJson:Dynamic) {
+		function name(items:Array<Dynamic>, prefix:String) {
+			var used:StringMap<Bool> = new StringMap();
+			if(items != null) for(i => item in items) {
+				var name:String = Std.isOfType(item.name, String) ? item.name : '$prefix.${StringTools.lpad(Std.string(i), '0', 3)}';
+				var unique = name, number = 1;
+				while(used.exists(unique)) unique = '$name.${StringTools.lpad(Std.string(number++), '0', 3)}';
+				used.set(unique, true);
+				item.name = unique;
+			}
+		}
+		// Without a material they're white
+		var white = -1;
+		if(gltfJson.meshes != null) for(mesh in (gltfJson.meshes:Array<Dynamic>)) for(prim in (mesh.primitives:Array<Dynamic>)) if(prim.material == null) {
+			gltfJson.materials ??= ([]:Array<Dynamic>);
+			if(white == -1) white = (gltfJson.materials:Array<Dynamic>).push({name: "Default", pbrMetallicRoughness: {metallicFactor: 0}}) - 1;
+			prim.material = white;
+		}
+		gltfJson.nodes ??= ([]:Array<Dynamic>);
+		name(gltfJson.nodes, "Node");
+		name(gltfJson.materials, "Material");
+		name(gltfJson.animations, "Animation");
+
+		for(node in (gltfJson.nodes:Array<Dynamic>)) if(node.matrix != null) {
+			var matrix = new Matrix3D();
+			var a = matrix.rawData.__array;
+			for(i in 0...16) a[i] = (node.matrix[i]:Float);
+			var parts = matrix.decompose(cast 2), rotation = parts[1], scale = parts[2];
+			node.translation = [a[12], a[13], a[14]];
+			node.rotation = [rotation.x, rotation.y, rotation.z, rotation.w];
+			node.scale = [scale.x, scale.y, scale.z];
+		}
+
+		var parents = getParents(gltfJson);
+		if(gltfJson.skins != null) for(s => skin in (gltfJson.skins:Array<Dynamic>)) {
+			var joints:Array<Int> = skin.joints;
+			var tops = joints.filter(j -> parents[j] == null || !joints.contains(parents[j]));
+			var models = [for(i => node in (gltfJson.nodes:Array<Dynamic>)) if(node.skin == s) i];
+			// Usually the bones are next to their models
+			if(tops.length == 1 && !Lambda.exists(models, m -> parents[m] != parents[tops[0]])) continue;
+
+			// All that moves the bones becomes a bone, then the models don't need to be in any place
+			skin.isGlobal = true;
+			for(top in tops) {
+				var node = parents[top];
+				while(node != null && !joints.contains(node)) {
+					joints.push(node);
+					node = parents[node];
+				}
+			}
+		}
+	}
+
+	/**
+		Reads the values of an accessor, with everything that they can have: gaps between them, integers and sparse ones
+	**/
+	static function readAccessor(gltfJson:Dynamic, buffers:Array<ByteArray>, accessor:Dynamic):Float32Array {
+		var components = getComponents(accessor.type);
+		var type:Int = accessor.componentType;
+		var output = new Float32Array((accessor.count:Int) * components);
+
+		function read(bufferView:Int, offset:Int, type:Int, components:Int, count:Int, write:(index:Int, component:Int, value:Float)->Void) {
+			var view:Dynamic = gltfJson.bufferViews[bufferView];
+			var bytes:Bytes = buffers[view.buffer];
+			if(bytes == null) return;
+			var size = getComponentSize(type);
+			var stride:Int = view.byteStride ?? size * components;
+			offset += view.byteOffset ?? 0;
+			var normalized = accessor.normalized == true;
+			for(i in 0...count) for(c in 0...components) {
+				var position = offset + i * stride + c * size;
+				var value:Float = switch(type) {
+					case AccessorComponentType.BYTE: ((bytes.get(position) << 24) >> 24) / (normalized ? 127 : 1);
+					case AccessorComponentType.UNSIGNED_BYTE: bytes.get(position) / (normalized ? 255 : 1);
+					case AccessorComponentType.SHORT: ((bytes.getUInt16(position) << 16) >> 16) / (normalized ? 32767 : 1);
+					case AccessorComponentType.UNSIGNED_SHORT: bytes.getUInt16(position) / (normalized ? 65535 : 1);
+					case AccessorComponentType.UNSIGNED_INT: bytes.getInt32(position);
+					default: bytes.getFloat(position);
+				}
+				write(i, c, normalized ? Math.max(value, -1) : value);
+			}
+		}
+
+		if(accessor.bufferView != null) read(accessor.bufferView, accessor.byteOffset ?? 0, type, components, accessor.count, (i, c, value) -> output[i * components + c] = value);
+
+		// Values that replace some of the others
+		var sparse:Dynamic = accessor.sparse;
+		if(sparse != null) {
+			var indices:Array<Int> = [];
+			var normalized = accessor.normalized;
+			accessor.normalized = false;
+			read(sparse.indices.bufferView, sparse.indices.byteOffset ?? 0, sparse.indices.componentType, 1, sparse.count, (i, _, value) -> indices[i] = Std.int(value));
+			accessor.normalized = normalized;
+			read(sparse.values.bufferView, sparse.values.byteOffset ?? 0, type, components, sparse.count, (i, c, value) -> output[indices[i] * components + c] = value);
+		}
+		return output;
+	}
+
+	static function getComponents(type:String):Int {
+		return switch(type) {
+			case "VEC2": 2;
+			case "VEC3": 3;
+			case "VEC4", "MAT2": 4;
+			case "MAT3": 9;
+			case "MAT4": 16;
+			default: 1;
+		}
+	}
+
+	static function getComponentSize(type:Int):Int {
+		return switch(type) {
+			case AccessorComponentType.SHORT, AccessorComponentType.UNSIGNED_SHORT: 2;
+			case AccessorComponentType.UNSIGNED_INT, AccessorComponentType.FLOAT: 4;
+			default: 1;
+		}
 	}
 
 	@:noCompletion public static function _processData(name:String, gltfJson:Dynamic, buffers:Array<ByteArray>, ?extraShaderFlags:Array<String>, ?customShaderPath:String):GLTFData {
 		var directory = Path.directory(name) + '/';
 		if(extraShaderFlags == null) extraShaderFlags = [];
+		prepare(gltfJson);
 		if(customShaderPath == null) customShaderPath = FoxShader.BASIC;
 
 		var accessors:Array<Dynamic> = gltfJson.accessors;
@@ -253,8 +390,9 @@ class FoxGLTFLoader {
 		var textures:Array<FoxTexture> = [];
 		var materialArray:Array<FoxMaterial> = [];
 
+		var shaderFlags:Array<String> = [];
 		function addFlag(f:String) {
-			if(!extraShaderFlags.contains(f)) extraShaderFlags.push(f);
+			if(!shaderFlags.contains(f)) shaderFlags.push(f);
 		}
 
 		// Preload
@@ -265,7 +403,7 @@ class FoxGLTFLoader {
 			var isDataUrl = image?.uri != null && StringTools.startsWith(image.uri, "data:");
 			
 			if(image?.uri != null || isBuffer) {
-				var sampler:Dynamic = gltfJson.samplers[tex.sampler];
+				var sampler:Dynamic = tex.sampler == null ? {} : gltfJson.samplers[tex.sampler];
 				
 				var mipmaps:Bool = 
 					!(sampler.minFilter == SamplerMinFilter.LINEAR || 
@@ -302,59 +440,10 @@ class FoxGLTFLoader {
 					var imagePath = isDataUrl ? image.uri : StringTools.urlDecode(FoxLoaderUtil.filePath(directory + Std.string(image.uri)));
 					texture = FoxTexture.fromImageRaw(imagePath, mipmaps, cast 1, params) ?? FoxRenderer.MISSING_TEXTURE;
 				}
-				else if(!FoxCache.textures().exists(image.name)) {
-					texture = new FoxTexture();
-					texture.assetsKey = image.name;
-					texture.wrapMode = params.wrapMode;
-					texture.filter = params.filter;
-					texture.mipFilter = params.mipFilter;
-
-					#if foxlite_verbose
-					FoxLog.log("FoxGLTFLoader", "Add buffer texture to cache: " + texture.assetsKey);
-					#end
-					FoxCache.textures().set(image.name, texture);
-
+				else {
 					var view = bufferViews[image.bufferView];
-					var buffer = buffers[view.buffer];
-					var imageBytes = Bytes.alloc(view.byteLength);
-					imageBytes.blit(0, buffer, view.byteOffset, view.byteLength);
-
-					function onImageLoaded(image:Image) {
-						(imageBytes:ByteArray).clear();
-						if(image == null) return;
-
-						trace("[FoxLite > FoxGLTFLoader]: Add buffer texture to cache: " + texture.assetsKey);
-
-						// Upload image directly to the GPU
-						// This method is completely detached from openfl's BitmapData operations
-						// Unless we find a better method, we'll stick with this
-						function task() {
-							var glTexture = FoxRenderer.getContext().createTexture(image.width, image.height, cast 1, false);
-							glTexture.__uploadFromImage(image);
-							texture.glTexture = glTexture;
-						}
-						
-						if(FoxRenderer.forceSyncLoading)
-							task();
-						else 
-							FoxRenderer.runTaskAtNextDraw(task);
-					}
-
-					function onImageError(e:Dynamic) {
-						trace('[Foxlite > FoxGLTFLoader]: Could not create buffer texture: ${image.name} ($e)');
-						FoxCache.textures().remove(image.name);
-					}
-					
-					// If we're on the main thread, load it async, else lime's own thread pool system clashes with itself (bruh)
-					if(ThreadPool.isMainThread() && !FoxRenderer.forceSyncLoading) {
-						var future = Image.loadFromBytes(imageBytes);
-						future.onComplete(onImageLoaded);
-						future.onError(onImageError);
-					}
-					else
-						onImageLoaded(Image.fromBytes(imageBytes));
+					texture = FoxTexture.fromImageBytes(image.name, (buffers[view.buffer]:Bytes).sub(view.byteOffset ?? 0, view.byteLength), params);
 				}
-				else texture = FoxCache.textures().get(directory + image.name);
 				textures.push(texture);
 			}
 			else textures.push(null);
@@ -362,16 +451,14 @@ class FoxGLTFLoader {
 
 		if(gltfJson.materials != null && materials == null) {
 			materials = new StringMap();
-			for(idx=>mat in (gltfJson.materials:Array<Dynamic>)) {
-				if(!Std.isOfType(mat.name, String)) mat.name = 'Material.${StringTools.lpad(Std.string(idx), '0', 3)}';
-				var material:FoxMaterial = materials?.get(mat.name);
-
-				if(material != null) {
-					materialArray.push(material);
-					continue;
-				}
-
-				material = new FoxMaterial();
+			// If only some of its models have colors, it can't use them
+			var colored:IntMap<Bool> = new IntMap();
+			if(gltfJson.meshes != null) for(mesh in (gltfJson.meshes:Array<Dynamic>)) for(prim in (mesh.primitives:Array<Dynamic>)) if(prim.material != null)
+				colored.set(prim.material, prim.attributes.COLOR_0 != null && colored.get(prim.material) != false);
+			for(m => mat in (gltfJson.materials:Array<Dynamic>)) {
+				shaderFlags = extraShaderFlags.copy();
+				if(colored.get(m) == true) addFlag("VERTEX_COLORS");
+				var material = new FoxMaterial();
 				material.assetsKey = mat.name;
 				if(Std.isOfType(mat.doubleSided, Bool)) material.culling = mat.doubleSided ? FoxTriangleFace.NONE : FoxTriangleFace.BACK;
 				
@@ -401,6 +488,10 @@ class FoxGLTFLoader {
 
 				if(mat.normalTexture != null) {
 					addFlag("NORMAL_MAP");
+					if((mat.normalTexture.scale ?? 1) != 1) {
+						addFlag("NORMAL_SCALE");
+						material.params.set("normalScale", mat.normalTexture.scale);
+					}
 					var tex = textures[mat.normalTexture.index];
 					if(tex != null) material.textures.set("normalMap", tex);
 				}
@@ -424,7 +515,7 @@ class FoxGLTFLoader {
 				if(pbr?.baseColorTexture != null) {
 					var tex = textures[pbr.baseColorTexture.index];
 					if(tex != null) material.textures.set("bitmap", tex);
-					extraShaderFlags.remove("SOLID");
+					shaderFlags.remove("SOLID");
 				}
 				else addFlag("SOLID");
 
@@ -452,45 +543,37 @@ class FoxGLTFLoader {
 				}
 
 				// Compile shader
-				material.shader = FoxShader.fromAsset(customShaderPath, extraShaderFlags);
+				material.shader = FoxShader.fromAsset(customShaderPath, shaderFlags);
 
 				materials.set(mat.name, material);
 				materialArray.push(material);
 			}
 			FoxCache.materialLibs().set(name, materials);
 		}
-		else if(materials != null) for(m in materials) materialArray.push(m);
+		else if(materials != null) for(mat in (gltfJson.materials:Array<Dynamic>)) materialArray.push(materials.get(mat.name));
 
 		if(meshes.length == 0 && gltfJson.meshes != null) {
-			for(mesh in (gltfJson.meshes:Array<Dynamic>)) {
-				for(i=>prim in (mesh.primitives:Array<Dynamic>)) {
+			for(gltfMesh in (gltfJson.meshes:Array<Dynamic>)) {
+				for(i=>prim in (gltfMesh.primitives:Array<Dynamic>)) {
 					var mesh = new FoxMesh();
 					var meshAttributes:IntMap<String> = new IntMap();
 					var skip = false;
 
 					for(attrib in Reflect.fields(prim.attributes)) meshAttributes.set(Reflect.field(prim.attributes, attrib), attrib.toUpperCase());
-					meshAttributes.set(prim.indices, "INDICES");
+					if(prim.indices != null) meshAttributes.set(prim.indices, "INDICES");
 					
 					for(attribIndex=>attrib in meshAttributes) {
 						var accessor:Dynamic = accessors[attribIndex];
-						var view:Dynamic = bufferViews[accessor.bufferView];
-						var buffer:ByteArray = buffers[view.buffer];
+						var view:Dynamic = accessor.bufferView == null ? null : bufferViews[accessor.bufferView];
+						var buffer:ByteArray = view == null ? null : buffers[view.buffer];
 						if(buffer == null && accessor.sparse == null) {
-							FoxLog.warning('FoxGLTFLoader', 'Buffer ${view.buffer} not found for mesh $i/$attrib, skipping!');
+							FoxLog.warning('FoxGLTFLoader', 'Buffer ${view?.buffer} not found for mesh $i/$attrib, skipping!');
 							skip = true;
 							break;
 						}
 
 						var count:Int = accessor.count;
-						var dataPerVertex:Int = switch(accessor.type:String) {
-							case "SCALAR": 1;
-							case "VEC2": 2;
-							case "VEC3": 3;
-							case "VEC4", "MAT2": 4;
-							case "MAT3": 9;
-							case "MAT4": 16;
-							default: 1;
-						};
+						var dataPerVertex:Int = getComponents(accessor.type);
 						count *= dataPerVertex;
 
 						var bufferType:Null<Int> = switch(attrib) {
@@ -505,7 +588,11 @@ class FoxGLTFLoader {
 							default: continue;
 						}
 
-						var dataArray:ArrayBufferView = switch(accessor.componentType:Int) {
+						var stride:Int = getComponentSize(accessor.componentType);
+
+						// They're read one by one if they aren't together
+						var isSeparate = accessor.sparse != null || (view.byteStride != null && view.byteStride != stride * dataPerVertex);
+						var dataArray:ArrayBufferView = isSeparate && attrib != "INDICES" ? readAccessor(gltfJson, buffers, accessor) : switch(accessor.componentType:Int) {
 							case AccessorComponentType.BYTE: new Int8Array(#if js count #else null, buffer #end);
 							case AccessorComponentType.UNSIGNED_BYTE: new UInt8ClampedArray(#if js count #else null, buffer #end);
 							case AccessorComponentType.SHORT: new Int16Array(#if js count #else null, buffer #end);
@@ -515,15 +602,8 @@ class FoxGLTFLoader {
 							default: null;
 						}
 
-						var stride:Int = switch(accessor.componentType:Int) {
-							case AccessorComponentType.SHORT,
-								 AccessorComponentType.UNSIGNED_SHORT: 2;
-							case AccessorComponentType.UNSIGNED_INT,
-								 AccessorComponentType.FLOAT: 4;
-							default: 1;
-						}
-
 						// Write data
+						if(!isSeparate || attrib == "INDICES") {
 						#if js
 
 						var blitBuffer:Bytes = Bytes.ofData(dataArray.buffer);
@@ -537,14 +617,11 @@ class FoxGLTFLoader {
 						dataArray.byteOffset = (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
 						
 						#end
-
-						if(accessor.sparse != null) {
-							trace('Sparse not implemented yet.');
 						}
-						
+
 						var gpuBuffer:FoxVertexBuffer = attrib == "INDICES" ? new FoxIndexBuffer(accessor.count, dataPerVertex) : new FoxVertexBuffer(accessor.count, dataPerVertex);
 						gpuBuffer.uploadFromTypedArray(dataArray);
-						if(accessor.normalized == true) gpuBuffer.normalized = true;
+						if(accessor.normalized == true && (!isSeparate || attrib == "INDICES")) gpuBuffer.normalized = true;
 						mesh.buffers[bufferType] = gpuBuffer;
 
 						if(mesh.bounds == null && attrib == "POSITION") {
@@ -558,7 +635,20 @@ class FoxGLTFLoader {
 							);
 						}
 					}
-					if(skip) break;
+					if(!skip && prim.indices == null) {
+						var count = mesh.buffers[FoxVertexBufferType.VERTICES].count;
+						mesh.buffers[FoxVertexBufferType.INDICES] = new FoxIndexBuffer(count, 1);
+						mesh.setIndexBufferBig([for(i in 0...count) i]);
+					}
+					if(!skip && prim.material != null && gltfJson.materials[prim.material].normalTexture != null) addTangents(mesh);
+					var shapeNames:Array<String> = cast gltfMesh.extras?.targetNames ?? ([]:Array<Dynamic>);
+					if(prim.targets != null && !skip) for(t => target in (prim.targets:Array<Dynamic>)) {
+						var offsets = (attrib:String) -> {
+							var index:Null<Int> = Reflect.field(target, attrib);
+							index == null ? null : readAccessor(gltfJson, buffers, accessors[index]);
+						}
+						mesh.shapeKeys.push(new FoxShapeKey(shapeNames[t] ?? 'Shape.$t', offsets("POSITION"), offsets("NORMAL"), offsets("TANGENT")));
+					}
 					if(Std.isOfType(prim.material, Int)) mesh.material = materialArray[prim.material];
 					// TODO: maybe move render mode to mesh instead of material?
 					//if(Std.isOfType(prim.mode, Int)) ;
@@ -569,14 +659,7 @@ class FoxGLTFLoader {
 		}
 		
 		var nodes:Array<Dynamic> = gltfJson.nodes;
-		var parent:Array<Null<Int>> = [];
-		parent.resize(nodes.length);
-
-		// Cache parent indices
-		for(i=>node in nodes) if(Std.isOfType(node.children, Array)) for(c in (node.children:Array<Int>)) {
-			if(parent[c] != null) FoxLog.warning('FoxGLTFLoader', 'Node ${parent[c]} ($c) already has a parent!');
-			parent[c] = i;
-		}
+		var parent = getParents(gltfJson);
 
 		var skins:Array<FoxSkinData> = FoxCache.skins().get(name) ?? [];
 		// Skinning
@@ -595,17 +678,16 @@ class FoxGLTFLoader {
 					view = bufferViews[accessor.bufferView];
 					buffer = buffers[view.buffer];
 				}
-				else inverseMat = new Matrix3D();
 
 				var skinData = new FoxSkinData();
 
 				var gltfJoints:Array<Int> = skin.joints;
 				for(idx=>joint in gltfJoints) {
-					if(skin.inverseBindMatrices != null) {
-						inverseMat = new Matrix3D();
+					inverseMat = new Matrix3D();
+					if(accessor != null && idx < accessor.count) {
 						var a = inverseMat.rawData.__array;
 						for(i in 0...16) {
-							buffer.position = view.byteOffset + (i+idx*16)*4;
+							buffer.position = (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0) + (i+idx*16)*4;
 							a[i] = buffer.readFloat();
 						}
 					}
@@ -620,8 +702,8 @@ class FoxGLTFLoader {
 						FoxMathUtil.eulerFromQuaternion(bone.rotation, bone.rotation);
 					}
 					skinData.addBone(bone, -1);
-					skinData.reparentBoneByName(idx, nodes[parent[joint]]?.name ?? "");
 				}
+				for(idx => joint in gltfJoints) skinData.reparentBone(idx, parent[joint] == null ? -1 : gltfJoints.indexOf(parent[joint]));
 				skins.push(skinData);
 			}
 			FoxCache.skins().set(name, skins);
@@ -658,7 +740,7 @@ class FoxGLTFLoader {
 					animation.duration = Math.max(animation.duration, accessorIn.max[0]);
 
 					trackType = switch(accessorOut.type:String) {
-						case "SCALAR": FoxTrackType.FLOAT;
+						case "SCALAR": path == "weights" ? FoxTrackType.FLOAT_ARRAY : FoxTrackType.FLOAT;
 						case "VEC2": FoxTrackType.VECTOR2;
 						case "VEC3": FoxTrackType.VECTOR3D;
 						case "VEC4": path == "rotation" ? FoxTrackType.QUATERNION : FoxTrackType.VECTOR4;
@@ -668,33 +750,25 @@ class FoxGLTFLoader {
 						default: continue;
 					};
 
-					var stride:Int = switch(accessorOut.componentType:Int) {
-						case AccessorComponentType.SHORT,
-							 AccessorComponentType.UNSIGNED_SHORT: 2;
-						case AccessorComponentType.UNSIGNED_INT,
-							 AccessorComponentType.FLOAT: 4;
-						default: 1;
-					}
+					var times = readAccessor(gltfJson, buffers, accessorIn);
+					var values = readAccessor(gltfJson, buffers, accessorOut);
+					inline function readValueNorm(pos:Int):Float return values[pos];
 
-					function readValueNorm(pos:Int):Float {
-						bufferOut.position = viewOut.byteOffset + pos*stride;
-						return switch(accessorOut.componentType:Int) {
-							case AccessorComponentType.BYTE: Math.max(bufferOut.readByte() / 127, -1);
-							case AccessorComponentType.UNSIGNED_BYTE: bufferOut.readUnsignedByte() / 255;
-							case AccessorComponentType.SHORT: Math.max(bufferOut.readShort() / 32767, -1);
-							case AccessorComponentType.UNSIGNED_SHORT: bufferOut.readUnsignedShort() / 65535;
-							default: bufferOut.readFloat();
-						}
-					}
-					
+					// Each frame of a cubic spline has tangents before and after its value, which aren't used
+					var isSpline = sampler.interpolation == "CUBICSPLINE";
+					var valuesPerFrame = Std.int(values.length / accessorIn.count / (isSpline ? 3 : 1));
+
 					path = StringTools.replace(path, "translation", "position");
 					path = StringTools.replace(path, "rotation", "quaternion"); // We'll be using quat interpolation
 					var track:FoxAnimationTrack<Any> = animation.addTrack('${node.name}:$path', trackType);
 					var outPos:Int = 0;
 					for(i in 0...accessorIn.count) {
-						bufferIn.position = viewIn.byteOffset + i*4;
-						var time:Float = bufferIn.readFloat();
+						var time:Float = times[i];
+						if(isSpline) outPos = (i * 3 + 1) * valuesPerFrame;
 						switch(trackType) {
+							case FoxTrackType.FLOAT_ARRAY: {
+								track.addFrame(time, [for(_ in 0...valuesPerFrame) readValueNorm(outPos++)], interpolation);
+							};
 							case FoxTrackType.FLOAT: {
 								track.addFrame(time, readValueNorm(outPos++), interpolation);
 							};
@@ -746,6 +820,35 @@ class FoxGLTFLoader {
 		return data;
 	}
 
+	// Normal maps need them, but files can leave them out
+	static function addTangents(mesh:FoxMesh) {
+		if(mesh.buffers[FoxVertexBufferType.TANGENTS] != null) return;
+		function read(type:FoxVertexBufferType):Array<Float> {
+			var buffer = mesh.buffers[type];
+			if(buffer == null) return null;
+			var reader = buffer.getReader(buffer.normalized);
+			return [for(i in 0...buffer.count * buffer.components) reader(i)];
+		}
+		var vertices = read(FoxVertexBufferType.VERTICES), uvs = read(FoxVertexBufferType.UVS), normals = read(FoxVertexBufferType.NORMALS);
+		if(vertices == null || uvs == null || normals == null) return;
+		var indexBuffer = mesh.buffers[FoxVertexBufferType.INDICES], index = indexBuffer?.getReader(false);
+		var indices = index == null ? [for(i in 0...Std.int(vertices.length / 3)) i] : [for(i in 0...indexBuffer.count) Std.int(index(i))];
+		var tangents = FoxMesh.computeTangents(vertices, uvs, normals, indices);
+		if(tangents == null) return;
+		for(v in 0...Std.int(tangents.length / 4)) {
+			var x = tangents[v * 4], y = tangents[v * 4 + 1], z = tangents[v * 4 + 2];
+			if(x * x + y * y + z * z > 1e-12) continue;
+			// Parts without a place in the texture, any direction works
+			var isX = Math.abs(normals[v * 3]) < 0.9;
+			tangents[v * 4] = isX ? 1 : 0;
+			tangents[v * 4 + 1] = isX ? 0 : 1;
+			tangents[v * 4 + 2] = 0;
+			tangents[v * 4 + 3] = 1;
+		}
+		mesh.buffers[FoxVertexBufferType.TANGENTS] = new FoxVertexBuffer(Std.int(tangents.length / 4), 4);
+		mesh.setBuffer(FoxVertexBufferType.TANGENTS, tangents);
+	}
+
 	/**
 		Builds `FoxObjectGroup`s containing models, meshes and lights from GLTF data
 	**/
@@ -761,28 +864,67 @@ class FoxGLTFLoader {
 		// Skinned meshes, animations and objects
 		var armatures:Array<FoxArmature> = skins.map(f -> new FoxArmature());
 		var linkMapping:IntMap<FoxObject> = new IntMap();
+		var bones:IntMap<FoxBone> = new IntMap();
+		for(s => skin in skins) for(i => joint in (skin.joints:Array<Int>)) if(!bones.exists(joint)) bones.set(joint, gltf.skins[s].bones[i]);
+		gltf.nodes = [for(i => bone in bones) i => (bone:FoxObject)];
+
+		function hasModels(node:Dynamic):Bool {
+			if(node.mesh != null || node.extensions?.KHR_lights_punctual != null) return true;
+			return node.children != null && Lambda.exists((node.children:Array<Int>), c -> hasModels(nodes[c]));
+		}
+
+		// Each glTF mesh can have many of ours
+		var meshStart:Array<Int> = [];
+		var meshCount = 0;
+		if(gltf.gltf.meshes != null) for(mesh in (gltf.gltf.meshes:Array<Dynamic>)) {
+			meshStart.push(meshCount);
+			meshCount += (mesh.primitives:Array<Dynamic>).length;
+		}
 		
 		if(scenes != null) for(idx=>scene in scenes) {
 			var group = new FoxObjectGroup();
 			group.name = scene.name;
 
+			// What is attached to the bones, they go last to use where the bones are in the current frame
+			var attachments:Array<FoxObjectGroup> = [];
+
 			function process(node:Dynamic, parent:FoxObjectGroup, nodeIndex:Int) {
-				if(skins.filter(j -> j.joints[0] == nodeIndex).length != 0) return; // Don't walk bone structures (already built)
+				if(bones.exists(nodeIndex)) { // Already built
+					if(node.children != null) for(c in (node.children:Array<Int>)) {
+						if(bones.exists(c)) process(nodes[c], parent, c);
+						else if(hasModels(nodes[c])) {
+							var attachment = new FoxObjectGroup();
+							attachment.name = node.name;
+							attachment.parent = bones.get(nodeIndex);
+							attachments.push(attachment);
+							process(nodes[c], attachment, c);
+						}
+					}
+					return;
+				}
 
 				var parentGroup:FoxObjectGroup = parent;
 				if(node.mesh != null) {
 					var model = new FoxModel();
 					model.name = node.name;
-					model.meshes = [gltf.meshes[node.mesh]];
-					if(Std.isOfType(node.translation, Array)) model.setPosition(node.translation[0], node.translation[1], node.translation[2]);
-					if(Std.isOfType(node.rotation, Array)) model.setRotationQuaternion(node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]);
-					if(Std.isOfType(node.scale, Array)) model.setScale(node.scale[0], node.scale[1], node.scale[2]);
+					var gltfMesh:Dynamic = gltf.gltf.meshes[node.mesh];
+					model.meshes = [for(i in 0...(gltfMesh.primitives:Array<Dynamic>).length) {
+						var mesh = gltf.meshes[meshStart[node.mesh] + i];
+						mesh.shapeKeys.length > 0 ? mesh.copy() : mesh; // Each model has its own shape
+					}];
+					var weights:Array<Float> = node.weights ?? gltfMesh.weights;
+					if(weights != null) model.shapeWeights = weights.copy();
+					if(node.skin == null) { // Only the bones move the others
+						if(Std.isOfType(node.translation, Array)) model.setPosition(node.translation[0], node.translation[1], node.translation[2]);
+						if(Std.isOfType(node.rotation, Array)) model.setRotationQuaternion(node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]);
+						if(Std.isOfType(node.scale, Array)) model.setScale(node.scale[0], node.scale[1], node.scale[2]);
+					}
 					if(node.skin != null) {
 						// Add to the armature parent instead
 						var armature = armatures[node.skin];
 						armature.skin = gltf.skins[node.skin];
 						armature.add(model);
-						parent.add(armature); // Add to group once
+						(skins[node.skin].isGlobal == true ? group : parent).add(armature); // Add to group once
 					}
 					else parent.add(model);
 					linkMapping.set(nodeIndex, model);
@@ -823,6 +965,8 @@ class FoxGLTFLoader {
 			if(scene.nodes != null) for(sceneNode in (scene.nodes:Array<Dynamic>)) {
 				process(nodes[sceneNode], group, sceneNode);
 			}
+			for(attachment in attachments) group.add(attachment);
+			for(i => object in linkMapping) gltf.nodes.set(i, object);
 
 			var animations:Array<Dynamic> = gltf.gltf.animations;
 

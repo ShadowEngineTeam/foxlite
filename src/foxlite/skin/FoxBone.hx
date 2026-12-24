@@ -32,6 +32,11 @@ class FoxBone extends FoxObject {
 	public var skinTransform:Matrix3D = new Matrix3D();
 	
 	/**
+		If set, it moves with physics like hair or clothes. It's added to the current pose, so animations still work
+	**/
+	public var spring:FoxSpringBone = null;
+
+	/**
 		Creates a new bone for an armature.
 
 		@param rest The rest pose transform for this bone

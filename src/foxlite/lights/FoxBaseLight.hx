@@ -29,8 +29,6 @@ class FoxBaseLight extends FoxObject {
 		Applies an offset slided by the normal for the shadow casted by this light.
 
 		Helps to reduce Shadow Acne.
-
-		__Note:__ This currently isn't implemented yet
 	**/
 	public var shadowNormalBias:Float = 0.5;
 
@@ -42,6 +40,11 @@ class FoxBaseLight extends FoxObject {
 		__Note:__ This value corresponds to the pixel area of the shadowmap
 	**/
 	public var shadowBlur:Float = 2.5;
+
+	/**
+		How dark the shadow is, from 0 to 1
+	**/
+	public var shadowOpacity:Float = 1;
 
 	function get_colorHex():FlxColor {
 		return FoxColorUtil.toFlxColor(this.color);
@@ -60,8 +63,8 @@ class FoxBaseLight extends FoxObject {
 	/**
 		If true, this light will cast shadows
 
-		__Note:__ If this is set to true, a new texture will be created for this light,
-		this is its shadow map, and it's currently a fixed resolution of 1024x1024
+		__Note:__ Each shadow uses a part of the shadow maps of the camera, check `FoxLightData` for their size.
+		Point and area lights need 6 of them, as they go everywhere
 	**/
 	public var shadow:Bool;
 
@@ -119,6 +122,20 @@ class FoxBaseLight extends FoxObject {
 	public function getType():FoxLightType {
 		return -1;
 	}
+
+	/**
+		How many times the scene is drawn for its shadow
+	**/
+	public function getProjectorCount():Int {
+		return 1;
+	}
+
+	/**
+		Changes the matrices to the ones of one of its projectors
+
+		@param border How much of the shadow map is left around it for the blur, from 0 to 1
+	**/
+	public function setProjector(index:Int, border:Float=0) {}
 
 	public override function update(dt) {
 		super.update(dt);

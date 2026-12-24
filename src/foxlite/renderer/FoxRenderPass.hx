@@ -34,6 +34,7 @@ import foxlite.math.FoxMathUtil;
 import foxlite.renderer.FoxRenderer;
 import foxlite.system.FoxDrawTree;
 import foxlite.system.FoxDrawTreeNode;
+import foxlite.texture.FoxCubemapSide;
 import foxlite.texture.FoxFramebuffer;
 import foxlite.texture.FoxMipFilter;
 import lime.math.Vector2;
@@ -116,6 +117,7 @@ class FoxRenderPass {
 
 	var visibleNode = new FoxDrawTreeNode(null);
 	var lightPlanes = new FrustumPlanes();
+	var sidePlanes = new FrustumPlanes();
 
 	public var onPrePass:FlxTypedSignalImpl<()->Void> = new FlxTypedSignalImpl();
 	public var onPostPass:FlxTypedSignalImpl<()->Void> = new FlxTypedSignalImpl();
@@ -138,11 +140,26 @@ class FoxRenderPass {
 		}
 	}
 
-	public function pass(camera:FoxCamera, drawGroups:Array<FoxDrawTree>, framebuffer:FoxFramebuffer) {
+	/**
+		Renders what the camera sees
+
+		@param side If `framebuffer` is a cubemap, the side to render to
+	**/
+	public function pass(camera:FoxCamera, drawGroups:Array<FoxDrawTree>, framebuffer:FoxFramebuffer, side:FoxCubemapSide=5) {
 		var context = framebuffer.context;
 		var visibilityLayers = camera.modelLayers;
 
-		FoxRenderer.setTarget(framebuffer);
+		var isCubemap = framebuffer.isCubemap();
+		if(isCubemap) sidePlanes.fromProjection(camera.projectionMatrix);
+
+		function isVisible(m:FoxModel):Bool {
+			if(visibilityLayers & m.layers == 0) return false;
+			// What was culled is for where the camera looks at
+			return isCubemap ? !m.frustumCulling || !camera.doFrustumCulling || !m.hasBounds
+				|| sidePlanes.overlapsBox(m.worldBounds.getTransformed(camera.viewMatrix, BoundingBox.__tempBounds2)) : !m.culled;
+		}
+
+		FoxRenderer.setTarget(framebuffer, side);
 		onPrePass.dispatch();
 
 		if(clear) {
@@ -163,7 +180,7 @@ class FoxRenderPass {
 			var tree = drawGroups[g];
 			if(tree == null) continue;
 			for(data in tree) { // in-order
-				if(!filter(data, m -> !m.culled && visibilityLayers & m.layers != 0)) continue;
+				if(!filter(data, isVisible)) continue;
 
 				var mat = material ?? data.material ?? FoxRenderer.MISSING_MATERIAL;
 				var matShader = shader ?? mat.shader ?? FoxRenderer.MISSING_SHADER;
@@ -177,7 +194,7 @@ class FoxRenderPass {
 				setGlobals(mat, matShader, camera, framebuffer);
 
 				if(matShader.__hasLights) {
-					(mat.lightData ?? camera.lightData)?.updateShaderLights(matShader);
+					(mat.lightData ?? camera.lightData)?.updateShaderLights(matShader, mat.lights);
 				}
 				FoxRenderer.useMaterial(context, mat, matShader);
 
@@ -256,17 +273,13 @@ class FoxRenderPass {
 		if(prevClear && shadowLights.length > 0) lightData.clearShadowMaps();
 
 		for(i=>light in shadowLights) {
-			var r = light.shadowAtlasRect;
-			__shadowMapRegion.setTo(r.x, r.y, r.z, r.w);
-			
 			var shadowMapAtlas = lightData.getShadowAtlas(light.getType());
-			if(shadowMapAtlas == null) continue;
-			shadowPass(light, camera, drawGroups, shadowMapAtlas);
-			
-			// TODO: For point lights, render 6 times in a cubemap
-			// Then use it as a samplerCube in the shader
-			// Figure out somehow how to use more than one for lights, if-else comparisons are slow but plausible
-			// and texture arrays aren't available in GLSL 2
+			for(projector in 0...light.getProjectorCount()) {
+				lightData.setProjector(i, projector);
+				var r = light.shadowAtlasRect;
+				__shadowMapRegion.setTo(r.x, r.y, r.z, r.w);
+				shadowPass(light, camera, drawGroups, shadowMapAtlas);
+			}
 		}
 		clearShadowMap = prevClear;
 	}

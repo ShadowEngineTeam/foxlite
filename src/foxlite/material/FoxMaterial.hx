@@ -8,6 +8,7 @@ import foxlite.loaders.FoxMTLLoader;
 import foxlite.material.FoxBlendMode;
 import foxlite.material.FoxDepthCompareMode;
 import foxlite.material.FoxTriangleFace;
+import foxlite.lights.FoxBaseLight;
 import foxlite.lights.FoxLightData;
 import foxlite.loaders.FoxJSONLoader;
 import foxlite.renderer.FoxRenderer;
@@ -65,6 +66,11 @@ class FoxMaterial {
 	public var lightData:FoxLightData;
 
 	/**
+		If set, this material only gets these lights from the camera
+	**/
+	public var lights:Array<FoxBaseLight> = null;
+
+	/**
 		This controls the rendering order of materials.
 
 		Lower priority means the model will be rendered before other models.
@@ -93,6 +99,7 @@ class FoxMaterial {
 		params.set("color", [1, 1, 1, 1]);
 		params.set("uvOffset", [0, 0]);
 		params.set("uvScale", [1, 1]);
+		params.set("uvRotation", 0.0);
 		params.set("uRoughness", 0.0);
 		params.set("uMetallic", 0.0);
 		shader = shader_;
@@ -210,6 +217,32 @@ class FoxMaterial {
 	}
 
 	/**
+		Moves the textures
+	**/
+	public function setUVOffset(x:Float=0, y:Float=0):FoxMaterial {
+		params.set("uvOffset", [x, y]);
+		return this;
+	}
+
+	/**
+		Sets how many times the textures are repeated
+	**/
+	public function setUVScale(x:Float=1, y:Float=1):FoxMaterial {
+		params.set("uvScale", [x, y]);
+		return this;
+	}
+
+	/**
+		Rotates the textures around their center
+
+		@param angle In radians
+	**/
+	public function setUVRotation(angle:Float=0):FoxMaterial {
+		params.set("uvRotation", angle);
+		return this;
+	}
+
+	/**
 		Shortcut for `params.set`
 	**/
 	public inline function setParam(pname:String, value:Dynamic):FoxMaterial {
@@ -263,7 +296,7 @@ class FoxMaterial {
 		mat.depthWrite = depthWrite;
 		mat.colorWrite = colorWrite;
 		mat.culling = culling;
-		mat.shadowCulling = culling;
+		mat.shadowCulling = shadowCulling;
 		mat.blendMode = blendMode;
 		mat.alphaScissor = alphaScissor;
 		for(k=>v in textures) mat.textures.set(k,v);
@@ -275,6 +308,7 @@ class FoxMaterial {
 		mat.stencil = stencil;
 		mat.environment = environment;
 		mat.lightData = lightData;
+		mat.lights = lights;
 		return mat;
 	}
 
@@ -327,6 +361,16 @@ class FoxMaterial {
 	**/
 	public inline static function createSky(texture:FoxTexture):FoxMaterial {
 		return FoxMaterial.createSkyCustom(FoxShader.SKY, texture);
+	}
+
+	/**
+		Creates a sky material from a cubemap, check `FoxCubemapSky`
+	**/
+	public static function createSkyCubemap(texture:FoxTexture):FoxMaterial {
+		var mat = FoxMaterial.createSkyCustom(FoxShader.SKY, null);
+		mat.shader = FoxShader.fromAsset(FoxShader.SKY, ["SKY_CUBEMAP"]);
+		if(texture != null) mat.textures.set("skyCubemap", texture);
+		return mat;
 	}
 
 	/**

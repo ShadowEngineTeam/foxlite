@@ -13,7 +13,7 @@
 #undef mainVert
 void mainVert_minimal(void)
 {
-	foxlite_TexCoordv = foxlite_TexCoord * uvScale + uvOffset;
+	foxlite_TexCoordv = transformUV(foxlite_TexCoord);
 	foxlite_Colorv = foxlite_Color * color;
 
 	mat4 worldTransform = model;
@@ -59,7 +59,7 @@ void mainFrag_minimal() {
 	#endif
 	
 	#ifdef FOX_FRAGMENT
-	FoxSurface surface = FoxSurface(albedo, vec3(0.0, 0.0, 1.0), foxlite_TexCoordv, uRoughness, uMetallic, uSpecular, vec3(0.0));
+	FoxSurface surface = FoxSurface(albedo, vec3(0.0, 0.0, 1.0), foxlite_TexCoordv, uRoughness, uMetallic, uSpecular, vec3(0.0), vec3(1.0), vec3(0.0));
 	fragment(surface);
 	albedo = vec4(surface.color.rgb + surface.emission, surface.color.a);
 	#endif

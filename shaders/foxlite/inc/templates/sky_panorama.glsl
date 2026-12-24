@@ -30,9 +30,17 @@ void mainVert_sky_panorama(void) {
 //////////////////////////// FRAGMENT SHADER ////////////////////////////
 
 #ifdef FRAGMENT
+#ifdef SKY_CUBEMAP
+uniform samplerCube skyCubemap;
+#endif
+
 #undef mainFrag
 void mainFrag_sky_panorama(void) {
+	#ifdef SKY_CUBEMAP
+	gl_FragColor = textureCube(skyCubemap, worldDirection);
+	#else
 	gl_FragColor = panoramaSky(skyTexture, normalize(worldDirection));
+	#endif
 }
 #define mainFrag mainFrag_sky_panorama
 #endif

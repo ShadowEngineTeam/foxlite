@@ -150,6 +150,11 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	}
 
 	/**
+		How much of each shape key of the meshes to use, by their index. Usually from 0 to 1, but any value works
+	**/
+	public var shapeWeights:Array<Float> = null;
+
+	/**
 		If set, this material will be applied to every mesh of this model when rendering.
 	**/
 	public var materialOverride:FoxMaterial = null;
@@ -288,6 +293,34 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	}
 
 	/**
+		Sets how much of a shape key to use
+
+		@param name The name of the shape key
+		@param weight Usually from 0 to 1, but any value works
+		@returns If there's a shape key with that name
+	**/
+	public function setShapeKey(name:String, weight:Float):Bool {
+		var index = getShapeKeyIndex(name);
+		if(index == -1) return false;
+		shapeWeights ??= [];
+		while(shapeWeights.length < index) shapeWeights.push(0);
+		shapeWeights[index] = weight;
+		return true;
+	}
+
+	/**
+		Gets how much of a shape key is being used
+	**/
+	public function getShapeKey(name:String):Float {
+		return shapeWeights == null ? 0 : (shapeWeights[getShapeKeyIndex(name)] ?? 0);
+	}
+
+	function getShapeKeyIndex(name:String):Int {
+		for(mesh in meshes) for(i => key in mesh.shapeKeys) if(key.name == name) return i;
+		return -1;
+	}
+
+	/**
 		Shortcut to get a material from a mesh by index
 	**/
 	public function getMaterial(meshIdx:Int):FoxMaterial {
@@ -390,6 +423,11 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	public override function draw(camera:FoxCamera) {
 		super.draw(camera);
 		culled = false;
+		if(shapeWeights != null) {
+			var changed = false;
+			for(mesh in meshes) if(mesh.shapeKeys.length > 0 && mesh.applyShapeWeights(shapeWeights)) changed = true;
+			if(changed) buildMeshBoundsCache();
+		}
 		if(!hasBounds) return;
 
 		worldBounds.zero();
@@ -438,6 +476,7 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	}
 
 	public override function destroy() {
+		if(shapeWeights != null && meshes != null) for(mesh in meshes) mesh.disposeShapes();
 		meshes = null;
 		super.destroy();
 	}

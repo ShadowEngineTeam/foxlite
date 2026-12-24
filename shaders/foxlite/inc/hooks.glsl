@@ -9,7 +9,7 @@ struct FoxVertex {
 };
 #endif
 
-#if defined(FRAGMENT) && defined(FOX_FRAGMENT)
+#if defined(FRAGMENT) && (defined(FOX_FRAGMENT) || defined(FOX_FINISH))
 struct FoxSurface {
 	vec4 color;     // With the texture, before the lights
 	vec3 normal;    // In the space of the camera
@@ -18,5 +18,7 @@ struct FoxSurface {
 	float metallic;
 	vec3 specular;
 	vec3 emission;  // Added after the lights and the fog
+	vec3 ambient;   // How much of the ambient light it gets
+	vec3 light;     // How much light it got, only in finish()
 };
 #endif

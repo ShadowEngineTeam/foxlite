@@ -69,7 +69,7 @@ mat4 transformBillboard(inout mat4 M, in mat4 viewMatrix) {
 #undef mainVert
 void mainVert_basic(void)
 {
-	foxlite_TexCoordv = foxlite_TexCoord * uvScale + uvOffset;
+	foxlite_TexCoordv = transformUV(foxlite_TexCoord);
 	foxlite_Colorv = foxlite_Color * color;
 	
 	mat4 worldTransform = model;
@@ -104,7 +104,6 @@ void mainVert_basic(void)
 	foxlite_Colorv = foxVertex.color;
 	#endif
 
-	vec4 worldPosition = worldTransform * localPosition;
 	viewPosition = fmodelView * localPosition;
 
 	modelViewNormal = normalize(basis(invfmodelView) * localNormal);
@@ -154,9 +153,6 @@ void mainVert_basic(void)
 	foxlite_Colorv.rgb = mix(foxlite_Colorv.rgb, fogColor, fogStrength * fogStrength);
 	#endif
 	#endif
-	
-	#elif !defined(UNSHADED) && defined(SHADOW_GLSL) && !defined(SHADOW_PASS)
-	setupShadows(worldPosition, modelViewNormal);
 	#endif
 
 	gl_Position = projection * viewPosition;
@@ -210,6 +206,9 @@ void mainFrag_basic() {
 
 	#ifdef NORMAL_MAP
 		vec3 tangentNormal = texture2D(normalMap, foxlite_TexCoordv).xyz * 2.0 - 1.0;
+		#ifdef NORMAL_SCALE
+		tangentNormal.xy *= normalScale;
+		#endif
 		normalView = normalize(TBN * tangentNormal);
 	#endif
 		
@@ -223,7 +222,7 @@ void mainFrag_basic() {
 		float ao   = ormData.r + step(ormData.r, 0.0);
 		roughness *= ormData.g;
 		metallic  *= ormData.b;
-	#elif defined(FOX_FRAGMENT)
+	#elif defined(FOX_FRAGMENT) || defined(FOX_FINISH)
 		vec3 specular   = uSpecular;
 		float roughness = uRoughness;
 		float metallic  = uMetallic;
@@ -242,8 +241,10 @@ void mainFrag_basic() {
 	vec3 emission = uEmissive;
 	#endif
 
+	#if defined(FOX_FRAGMENT) || defined(FOX_FINISH)
+	FoxSurface surface = FoxSurface(albedo, normalView, foxlite_TexCoordv, roughness, metallic, specular, emission, vec3(1.0), vec3(1.0));
+	#endif
 	#ifdef FOX_FRAGMENT
-	FoxSurface surface = FoxSurface(albedo, normalView, foxlite_TexCoordv, roughness, metallic, specular, emission);
 	fragment(surface);
 	albedo = surface.color;
 	normalView = surface.normal;
@@ -286,7 +287,11 @@ void mainFrag_basic() {
 	//if(fogStrength < 1.0) { // Fog occlusion, prevents expensive calculations on fully fog-occluded pixels.
 	#ifndef UNSHADED
 	float shininess = max((1.0 - roughness) * (1.0 - roughness) * 256.0, 1.0);
+	#if defined(FOX_FRAGMENT) || defined(FOX_FINISH)
+	albedo.rgb = light(albedo.rgb, -normalView, viewPosition.xyz, specular, shininess, ambientLight * surface.ambient, surface.light);
+	#else
 	albedo.rgb = light(albedo.rgb, -normalView, viewPosition.xyz, specular, shininess);
+	#endif
 	#endif
 
 	#ifdef SKY_REFLECTIONS
@@ -311,6 +316,10 @@ void mainFrag_basic() {
 	#endif
 	
 	//}
+	#ifdef FOX_FINISH
+	finish(albedo, surface);
+	#endif
+
 	#ifdef FOG
 	
 	#ifndef FOG_TRANSPARENCY
@@ -327,6 +336,8 @@ void mainFrag_basic() {
 	#endif
 
 	#endif
+	#elif defined(FOX_FINISH)
+	finish(albedo, surface);
 	#endif
 
 	albedo.rgb += emission;

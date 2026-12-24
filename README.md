@@ -28,18 +28,26 @@ Many things can change throughout its lifecycle, many things are way too simple 
 
 ### TODOS
 - [x] Attribute system rework (allow for custom attribute buffer types, [glTF 2.0 spec](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes))
-- [ ] Cubemap rendering for passes and shadows as well (Point light and Area light)
-- [ ] Use a general texture projector system for shadows (reduces varying count for old GPUs)
+- [x] Cubemap rendering for passes and shadows as well (Point light and Area light)
+
+	- Use a `FoxFramebufferCubemap` as the target of a pass to render everything around the camera, for reflections or a `FoxCubemapSky`
+	- `light.shadow = true` works with all the lights
+- [x] Use a general texture projector system for shadows (reduces varying count for old GPUs)
 - [x] LOD system (tessellation is not available, so it has to be done manually)
 
 	- `model.generateLods()` makes them and uses them by how big the model is on the screen, you can also supply your own
-- [ ] Shape keys support for gltf models
+- [x] Shape keys support for gltf models
 - [x] Simplify custom shaders (QOL improvements like function overriding)
 
 	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Custom shaders](#custom-shaders)
 - [x] Frustum culling
-- [⏳] (WIP) Physics engine implementation (considered: [box3d](https://github.com/erincatto/box3d))
-- [ ] Away3D's AWD1/2 models support
+- [x] Physics with [box3d](https://github.com/erincatto/box3d), only for native targets (C++)
+
+	- `var world = new FoxPhysicsWorld(); scene.physicsWorld = world;` then `world.add(model, FoxPhysicsBodyType.DYNAMIC).addBox(1, 1, 1);`
+	- Shapes are `addBox`, `addSphere`, `addCapsule`, `addHull` and `addMesh` (for static bodies), and sensors with `{sensor: true}`
+	- `world.raycast(from, to)` finds bodies, `body.onHit`, `onContactBegin` and `onSensorEnter` tell when they touch
+- [x] Away3D's AWD1/2 models support (`FoxAWDLoader.load`, with their material effects, cameras, skyboxes and projectors)
+- [x] More model formats: FBX (only for native targets), VRM, PMX, DAE, STL and PLY (`FoxModelLoader.load`)
 - [ ] Foxlite Godot export plugin
 
 ## Requirements
@@ -97,7 +105,7 @@ Also check out the [API Docs!](https://dwdvil.github.io/foxlite-api-docs/)
 
 ### Custom shaders
 
-Put this in `assets/shaders/wave.glsl` and use it with `FoxMaterial.createCustom("wave")`. Lights, shadows, skinning and instancing keep working, and both functions are optional:
+Put this in `assets/shaders/wave.glsl` and use it with `FoxMaterial.createCustom("wave")`. Lights, shadows, skinning and instancing keep working, and all the functions are optional:
 
 ```glsl
 uniform float time; // material.params.set("time", 1.0)
@@ -107,11 +115,35 @@ void vertex(inout FoxVertex v) {
 }
 
 void fragment(inout FoxSurface s) {
-	s.color.rgb *= vec3(s.uv, 1.0); // Also normal, roughness, metallic, specular and emission
+	s.color.rgb *= vec3(s.uv, 1.0); // Also normal, roughness, metallic, specular, emission and ambient
+}
+
+void shade(inout FoxLight l) {
+	l.diffuse = floor(l.diffuse * 3.0) / 3.0; // For each light, also specular and color
+}
+
+void finish(inout vec4 color, FoxSurface s) {
+	color.rgb = 1.0 - color.rgb; // After the lights
 }
 ```
 
 Add `#pragma base foxlite/minimal` if it doesn't need lights. If `vertex` moves the mesh far, increase the `cullMargin` of the model.
+
+### Models
+`FoxModelLoader` loads `.gltf`, `.glb`, `.vrm`, `.fbx`, `.pmx`, `.dae`, `.obj`, `.stl`, `.ply` and `.awd` files:
+```haxe
+var model = FoxModelLoader.load("models/fox.fbx");
+scene.add(model.scenes[0]);
+model.scenes[0].animation?.play("Run");
+```
+
+Each format has its own loader too, like `FoxVRMLoader`. It knows the bones and expressions of an avatar, and its hair and clothes move with it:
+```haxe
+var vrm = FoxVRMLoader.load("models/avatar.vrm").vrm;
+scene.add(vrm.scene);
+vrm.setExpression("happy", 1);
+vrm.bones.get("head").setAngle(0, 20, 0);
+```
 
 ## Setting up for Haxelib (dev)
 

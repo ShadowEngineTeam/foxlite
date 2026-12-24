@@ -1,6 +1,7 @@
 package foxlite.skin;
 
 import haxe.Json;
+import haxe.ds.ObjectMap;
 import haxe.io.Bytes;
 import foxlite.animation.FoxAnimationTrack;
 import foxlite.animation.FoxTrackType;
@@ -34,6 +35,9 @@ class FoxSkinData {
 	public var __prevBoneData:FoxTextureBuffer = new FoxTextureBuffer(1, 4);
 	public var assetsKey:String;
 
+	// The bones after their parents, null if they have changed
+	var __order:Array<FoxBone> = null;
+
 	var __rootInverse:Matrix3D = new Matrix3D();
 
 	public var needsUpdate:Bool = true;
@@ -44,10 +48,12 @@ class FoxSkinData {
 		bone.parent = bones[parentIndex] ?? root;
 		bone.parentIndex = parentIndex;
 		bones.push(bone);
+		__order = null;
 	}
 
 	public function removeBone(bone:FoxBone) {
 		if(bones.length > 0 && bone != null) bones.remove(bone);
+		__order = null;
 	}
 
 	public function removeBoneByIndex(index:Int) {
@@ -63,6 +69,7 @@ class FoxSkinData {
 		var bone:FoxBone = bones[boneIndex];
 		bone.parent = bones[parentIndex] ?? root;
 		bone.parentIndex = parentIndex;
+		__order = null;
 	}
 
 	public function reparentBoneByName(boneIndex:Int, parentName:String) {
@@ -70,6 +77,28 @@ class FoxSkinData {
 		var parent:FoxBone = getBoneByName(parentName);
 		bone.parent = parent ?? root;
 		bone.parentIndex = bones.indexOf(parent);
+		__order = null;
+	}
+
+	/**
+		Calculates where all the bones are
+	**/
+	public function updateBones(dt:Float) {
+		if(__order == null || __order.length != bones.length) {
+			var added:ObjectMap<FoxObject, Bool> = new ObjectMap();
+			__order = [];
+			function add(bone:FoxBone) {
+				if(added.exists(bone)) return;
+				added.set(bone, true);
+				if(bone.parent != root && bone.parent != null && bones.contains(cast bone.parent)) add(cast bone.parent);
+				__order.push(bone);
+			}
+			for(bone in bones) add(bone);
+		}
+		for(bone in __order) {
+			bone.update(dt);
+			if(bone.spring != null) bone.spring.update(bone, dt);
+		}
 	}
 
 	public function update(dt:Float) {
@@ -89,8 +118,8 @@ class FoxSkinData {
 		// The model's transform already includes the root's, so it's taken out of the bones
 		__rootInverse.copyFrom(root.transform);
 		__rootInverse.invert();
+		updateBones(dt);
 		for(i => bone in bones.keyValueIterator()) {
-			bone.update(dt); // Calculate transform
 			// Joint to Rest
 			var matrix = bone.skinTransform;
 			matrix.copyRawDataFrom(bone.transform.rawData);
@@ -114,8 +143,10 @@ class FoxSkinData {
 		for(bone in bones) {
 			var newBone = new FoxBone(bone.rest.clone());
 			newBone.copyComponentsFrom(bone);
-			data.addBone(newBone, bone.parentIndex);
+			newBone.name = bone.name;
+			data.addBone(newBone);
 		}
+		for(i => bone in bones) data.reparentBone(i, bone.parentIndex);
 		return data;
 	}
 

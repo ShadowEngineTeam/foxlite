@@ -83,6 +83,7 @@ class FoxAnimation {
 				 FoxTrackType.EULER_ANGLES: (new FoxAnimationTrack(trackName, type):FoxAnimationTrack<Vector3D>);
 			case FoxTrackType.MATRIX4: (new FoxAnimationTrack(trackName, type):FoxAnimationTrack<Matrix3D>);
 			case FoxTrackType.VECTOR2: (new FoxAnimationTrack(trackName, type):FoxAnimationTrack<Vector2>);
+			case FoxTrackType.FLOAT_ARRAY: (new FoxAnimationTrack(trackName, type):FoxAnimationTrack<Array<Float>>);
 			case FoxTrackType.FUNCTION: new FoxCallbackTrack(trackName, type);
 			default: null;
 		}
