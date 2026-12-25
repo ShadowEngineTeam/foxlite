@@ -322,7 +322,6 @@ class FoxRenderPass {
 					var isSkinned = skin != null && skin.bones.length > 0;
 					_shader.setBool("uSkinned", isSkinned);
 					_shader.setSampler2D("BONESDATA", isSkinned ? skin.boneData : FoxRenderer.BLACK_PIXEL);
-					if(isSkinned) _shader.setFloat("BONESDATA_TWIDTH", 1 / skin.boneData.getLength()); // Texel size
 					if(FoxRenderer.calculateMotionVectors)
 						_shader.setSampler2D("PREV_BONESDATA", isSkinned ? skin.__prevBoneData : FoxRenderer.BLACK_PIXEL);
 				}

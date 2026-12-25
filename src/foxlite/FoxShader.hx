@@ -8,6 +8,7 @@ import haxe.ds.StringMap;
 import foxlite.FoxCache;
 import foxlite.loaders.FoxLoaderUtil;
 import foxlite.renderer.FoxRenderer;
+import foxlite.renderer.FoxShaderJob;
 import foxlite.renderer.FoxShaderTranslator;
 import foxlite.texture.FoxTexture;
 
@@ -121,6 +122,7 @@ class FoxShader {
 		to the GPU once the shader been compiled.
 	**/
 	public var __needsCompiling:Bool = false;
+	var __job:FoxShaderJob = null;
 
 	public var __fragSource:String;
 	public var __vertSource:String;
@@ -172,6 +174,12 @@ class FoxShader {
 		shader.__fragSource = frag;
 		shader.__vertSource = vert;
 		shader.__needsCompiling = true;
+		shader.__job?.cancel();
+		shader.__job = null;
+		if(FoxRenderer.getContext() != null) {
+			shader.__job = new FoxShaderJob(vert, frag, shader.assetsKey);
+			shader.__job.queue();
+		}
 
 		// Shadow shader
 		// TODO: same of the above
@@ -374,13 +382,14 @@ class FoxShader {
 	}
 
 	/**
-		Compiles the shader. Used internally. Maybe one day it'll support async.
+		Compiles the shader. Used internally. Another thread starts it when the shader is made, so this only waits for what's left.
 
 		While the shader isn't compiled, no uniform should be set, else they will be lost.
 	**/
 	public function compile() {
 		if(program != null) return;
-		program = FoxRenderer.createProgramFromSources(__vertSource, __fragSource, assetsKey);
+		program = FoxRenderer.finishProgram(__job ?? new FoxShaderJob(__vertSource, __fragSource, assetsKey));
+		__job = null;
 		initCache();
 		__needsCompiling = false;
 	}
@@ -641,6 +650,8 @@ class FoxShader {
 	}
 
 	public function disposeProgram() {
+		__job?.cancel();
+		__job = null;
 		if(program != null && !__isCombined) {
 			context.bgfx.destroyProgram(program.program);
 			if(program.line != null) context.bgfx.destroyProgram(program.line);

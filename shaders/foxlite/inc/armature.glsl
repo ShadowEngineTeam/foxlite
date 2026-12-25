@@ -5,7 +5,7 @@ attribute vec4 foxlite_BoneWeight;
 attribute vec4 foxlite_BoneIndex;
 
 uniform sampler2D BONESDATA;
-uniform float BONESDATA_TWIDTH;
+#define BONESDATA_TWIDTH 0.0 // Not needed by texelFetch, and Direct3D shaders with unused uniforms compile twice
 
 uniform bool uSkinned;
 

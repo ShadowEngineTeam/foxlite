@@ -643,7 +643,11 @@ private class FoxShaderStage {
 			if(!globals.exists(name)) globalNames.push(name);
 			globals.set(name, {kind: kind, type: type, size: size == 0 ? 1 : size, qualifier: qualifier, isArray: size != 0});
 			if(kind == "output") fragmentOutputs = Std.int(Math.max(fragmentOutputs, outputIndex(name) + (size == 0 ? 1 : size)));
-			if(kind == "global" || kind == "const") code.push({owner: name, text: 'FL_GLOBAL ${variable(type, name, size, init)};\n'});
+			if(kind == "global" || kind == "const") {
+				// Direct3D takes much longer to compile arrays that could change
+				var modifier = kind == "const" && size != 0 ? "FL_CONST" : "FL_GLOBAL";
+				code.push({owner: name, text: '$modifier ${variable(type, name, size, init)};\n'});
+			}
 		} while(accept(","));
 		expect(";");
 	}
@@ -1251,13 +1255,20 @@ private class FoxShaderStage {
 		}
 		else if(varyings.length > 0) out.add('$$input ${varyingNames.join(", ")}\n');
 
-		out.add('#include "bgfx_shader.sh"
+		// For Direct3D, shaders with uniforms that aren't used compile twice, and none of the ones of bgfx are
+		out.add('#if BGFX_SHADER_LANGUAGE_HLSL
+#define uniform static
+#endif
+#include "bgfx_shader.sh"
+#undef uniform
 #if BGFX_SHADER_LANGUAGE_GLSL
 #define FL_GLOBAL
+#define FL_CONST const
 #define fl_mul(_a, _b) ((_a) * (_b))
 #define fl_dFdy(_x) dFdy(_x)
 #else
 #define FL_GLOBAL static
+#define FL_CONST static const
 #define fl_mul(_a, _b) mul(_b, _a)
 #define fl_dFdy(_x) ddy(_x)
 #endif

@@ -7,7 +7,7 @@
 // Lights that go everywhere have 6 of them, one for each side of a cube
 #define PROJECTOR_TEXELS 5
 uniform sampler2D shadowCasterData;
-uniform float shadowCasterDataSize;
+#define shadowCasterDataSize 0.0 // Not needed by texelFetch, and Direct3D shaders with unused uniforms compile twice
 
 #if MAX_DIRECTIONAL_LIGHTS > 0
 	uniform sampler2DShadow shadowtex0; // Directional light shadow atlas

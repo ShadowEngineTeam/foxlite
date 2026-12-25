@@ -38,8 +38,6 @@ import lime.graphics.bgfx.BGFXDynamicIndexBuffer;
 import lime.graphics.bgfx.BGFXDynamicVertexBuffer;
 import lime.graphics.bgfx.BGFXFrameBuffer;
 import lime.graphics.bgfx.BGFXProgram;
-import lime.graphics.bgfx.BGFXShader;
-import lime.graphics.bgfx.BGFXShaderType;
 import lime.graphics.bgfx.BGFXTexture;
 import lime.graphics.bgfx.BGFXTextureFormat;
 import lime.graphics.bgfx.BGFXUniform;
@@ -49,7 +47,6 @@ import lime.utils.Float32Array;
 import lime.utils.UInt8Array;
 import openfl.display3D.Context3D;
 import openfl.display3D.Program3D.BGFXUniformCache;
-import openfl.display3D._internal.ShaderCache;
 import openfl.display3D.backends.bgfx.BGFXContext3D;
 import openfl.display3D.textures.CubeTexture;
 import openfl.display3D.textures.Texture;
@@ -867,9 +864,16 @@ class FoxRenderer {
 		Translates and compiles a shader. Returns `null` if it fails, with the errors in the log.
 	**/
 	public static function createProgramFromSources(vertexSource:String, fragmentSource:String, ?shaderAssetsKey:String):FoxShaderProgramData {
-		var translated = translateShader(vertexSource, fragmentSource, shaderAssetsKey, false);
-		var program = createProgram(translated, shaderAssetsKey);
+		return finishProgram(new FoxShaderJob(vertexSource, fragmentSource, shaderAssetsKey));
+	}
+
+	/**
+		Gets the program of a shader that may be compiling on another thread
+	**/
+	public static function finishProgram(job:FoxShaderJob):FoxShaderProgramData {
+		var program = job.finish();
 		if(program == null) return null;
+		var translated = job.translated;
 
 		var attributes = 0;
 		for(i => name in ["Position", "TexCoord", "Normal", "Tangent", "Color", "BoneWeight", "BoneIndex", null, "SkinCenter", "SkinOffset"])
@@ -892,46 +896,9 @@ class FoxRenderer {
 	static function getLineProgram(shader:FoxShader):BGFXProgram {
 		var program = shader.program;
 		if(program.line == null && !program.lineFailed) {
-			program.line = createProgram(translateShader(shader.__vertSource, shader.__fragSource, shader.assetsKey, true), shader.assetsKey);
+			program.line = new FoxShaderJob(shader.__vertSource, shader.__fragSource, shader.assetsKey, true).finish();
 			program.lineFailed = program.line == null;
 		}
 		return program.line;
-	}
-
-	static function translateShader(vertexSource:String, fragmentSource:String, shaderAssetsKey:String, isLine:Bool):FoxTranslatedShader {
-		var caps = context.bgfx.getCaps();
-		try {
-			return FoxShaderTranslator.translate(vertexSource, fragmentSource, caps.homogeneousDepth, caps.originBottomLeft, isLine);
-		} catch(e:haxe.Exception) {
-			FoxLog.warning("FoxRenderer", 'Error translating the shader ${shaderAssetsKey ?? "<anonymous>"}: ${e.message}');
-			return null;
-		}
-	}
-
-	static function createProgram(translated:FoxTranslatedShader, shaderAssetsKey:String):BGFXProgram {
-		if(translated == null) return null;
-		shaderAssetsKey ??= "<anonymous>";
-		var vertex = compileShader(translated.vertex, translated.varyingDef, true, shaderAssetsKey);
-		var fragment = vertex == null ? null : compileShader(translated.fragment, translated.varyingDef, false, shaderAssetsKey);
-		if(fragment == null) {
-			if(vertex != null) context.bgfx.destroyShader(vertex);
-			return null;
-		}
-		return context.bgfx.createProgram(vertex, fragment, true);
-	}
-
-	static function compileShader(source:String, varyingDef:String, isVertex:Bool, shaderAssetsKey:String):BGFXShader {
-		var bgfx = context.bgfx;
-		var key = ShaderCache.getKey(bgfx, source, varyingDef, isVertex);
-		var bytes = ShaderCache.load(key);
-		if(bytes == null) {
-			bytes = bgfx.compileShaderString(isVertex ? BGFXShaderType.VERTEX : BGFXShaderType.FRAGMENT, source, varyingDef);
-			if(bytes == null) {
-				FoxLog.warning("FoxRenderer", 'Error compiling the ${isVertex ? "vertex" : "fragment"} shader of $shaderAssetsKey:\n${bgfx.getLastShaderMessage()}');
-				return null;
-			}
-			ShaderCache.save(key, bytes, new StringMap());
-		}
-		return bgfx.createShader(bgfx.copy(UInt8Array.fromBytes(bytes), bytes.length));
 	}
 }
