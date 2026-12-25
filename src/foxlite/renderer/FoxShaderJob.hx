@@ -14,8 +14,9 @@ import sys.thread.Thread;
 #end
 
 /**
-	Translates and compiles a shader, on another thread if it's queued. The results are kept in OpenFL's `ShaderCache`.
+	Translates and compiles a shader, on other threads if it's queued. The results are kept in OpenFL's `ShaderCache`.
 **/
+@:cppFileCode("#include <thread>")
 class FoxShaderJob {
 	public var translated(default, null):FoxTranslatedShader;
 
@@ -79,10 +80,11 @@ class FoxShaderJob {
 	}
 
 	#if (target.threaded && (!emscripten || HXCPP_WASM_PTHREADS))
-	// shortcut: a single thread, as lime compiles one shader at a time. Use more if it ever does several
+	// Lime compiles one shader at a time on the web. Elsewhere a core is left for the game
+	static final maxWorkers:Int = #if emscripten 1 #else Std.int(Math.max(1, (untyped __cpp__("(int)std::thread::hardware_concurrency()") : Int) - 1)) #end;
 	static final waiting:Array<FoxShaderJob> = [];
 	static final waitingMutex = new Mutex();
-	static var working = false;
+	static var workers = 0;
 
 	final mutex = new Mutex();
 
@@ -101,8 +103,8 @@ class FoxShaderJob {
 	public function queue() {
 		waitingMutex.acquire();
 		waiting.push(this);
-		var start = !working;
-		working = true;
+		var start = workers < maxWorkers;
+		if(start) workers++;
 		waitingMutex.release();
 		if(start) Thread.create(work);
 	}
@@ -120,7 +122,7 @@ class FoxShaderJob {
 		while(true) {
 			waitingMutex.acquire();
 			var job = waiting.shift();
-			if(job == null) working = false;
+			if(job == null) workers--;
 			waitingMutex.release();
 			if(job == null) return;
 			job.run();
