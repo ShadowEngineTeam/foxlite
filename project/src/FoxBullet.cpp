@@ -1,15 +1,11 @@
 #include "FoxBullet.h"
+#include "FoxSoftMesh.h"
 
 #include <btBulletDynamicsCommon.h>
-#include <BulletSoftBody/btSoftBody.h>
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
 #include <BulletSoftBody/btSoftRigidDynamicsWorld.h>
 #include <algorithm>
-#include <array>
-#include <map>
 #include <memory>
-#include <set>
-#include <utility>
 #include <vector>
 
 // Models are made for these units, the margins and tolerances of Bullet depend on them
@@ -19,6 +15,9 @@ static btVector3 toVector(const float *v) { return btVector3(v[0], v[1], v[2]); 
 static btVector3 toPosition(const float *v) { return toVector(v) * unit; }
 static btTransform toTransform(const float *pose) { return btTransform(btQuaternion(pose[3], pose[4], pose[5], pose[6]).normalized(), toPosition(pose)); }
 
+// Other files have structures with the same names
+namespace
+{
 struct Body
 {
 	std::unique_ptr<btCollisionShape> shape;
@@ -29,18 +28,9 @@ struct Body
 
 struct SoftBody
 {
-	std::unique_ptr<btSoftBody> body;
-	std::vector<int> nodes; // Of each vertex, the ones in the same place are the same
+	FoxSoftMesh mesh;
 	std::vector<btVector3> targets;
 	std::vector<bool> pinned;
-	std::vector<std::array<int, 3>> faces;
-	std::vector<std::vector<int>> facesOf; // The ones around each vertex, only of its side
-
-	btVector3 getNormal(int face) const
-	{
-		const btVector3 &a = body->m_nodes[faces[face][0]].m_x;
-		return (body->m_nodes[faces[face][1]].m_x - a).cross(body->m_nodes[faces[face][2]].m_x - a);
-	}
 };
 
 struct World
@@ -61,12 +51,14 @@ struct World
 		for (auto &joint : joints)
 			world.removeConstraint(joint.get());
 		for (SoftBody &soft : softBodies)
-			world.removeSoftBody(soft.body.get());
+			world.removeSoftBody(soft.mesh.body.get());
 		for (Body &body : bodies)
 			world.removeRigidBody(body.body.get());
 		softBodies.clear();
 	}
 };
+
+} // namespace
 
 static World &get(uint64_t world) { return *(World *)(uintptr_t)world; }
 
@@ -98,10 +90,10 @@ void foxbt_step(uint64_t pointer, float time, int steps, float x, float y, float
 				body.body->getMotionState()->setWorldTransform(to);
 			}
 		for (SoftBody &soft : world.softBodies)
-			for (size_t v = 0; v < soft.nodes.size(); ++v)
+			for (size_t v = 0; v < soft.mesh.nodes.size(); ++v)
 				if (soft.pinned[v])
 				{
-					btSoftBody::Node &node = soft.body->m_nodes[soft.nodes[v]];
+					btSoftBody::Node &node = soft.mesh.body->m_nodes[soft.mesh.nodes[v]];
 					node.m_v = (soft.targets[v] - node.m_x) * amount / dt;
 				}
 		world.world.stepSimulation(dt, 0);
@@ -185,59 +177,11 @@ void foxbt_addSoftBody(uint64_t pointer, const float *positions, int numVertices
 {
 	World &world = get(pointer);
 	SoftBody soft;
-	std::vector<btVector3> nodes;
-	std::map<std::array<float, 3>, int> places;
 	for (int i = 0; i < numVertices; ++i)
-	{
-		const float *p = positions + i * 3;
-		auto place = places.emplace(std::array<float, 3>{p[0], p[1], p[2]}, (int)nodes.size());
-		soft.targets.push_back(toPosition(p));
-		if (place.second)
-			nodes.push_back(soft.targets.back());
-		soft.nodes.push_back(place.first->second);
-	}
+		soft.targets.push_back(toPosition(positions + i * 3));
 	soft.pinned.assign(numVertices, false);
-
-	btSoftBody *body = new btSoftBody(&world.world.getWorldInfo(), (int)nodes.size(), nodes.data(), nullptr);
-	soft.body.reset(body);
-	std::set<std::pair<int, int>> links;
-	std::set<std::array<int, 3>> added;
-	std::vector<std::vector<int>> facesOfNodes(nodes.size());
-	soft.facesOf.resize(numVertices);
-	for (int i = 0; i + 2 < numIndices; i += 3)
-	{
-		std::array<int, 3> face;
-		for (int k = 0; k < 3; ++k)
-			face[k] = soft.nodes[indices[i + k]];
-		for (int k = 0; k < 3; ++k)
-		{
-			int a = std::min(face[k], face[(k + 1) % 3]), b = std::max(face[k], face[(k + 1) % 3]);
-			if (a != b && links.emplace(a, b).second)
-				body->appendLink(a, b);
-		}
-		if (face[0] == face[1] || face[1] == face[2] || face[2] == face[0])
-			continue;
-		for (int k = 0; k < 3; ++k)
-		{
-			facesOfNodes[face[k]].push_back((int)soft.faces.size());
-			soft.facesOf[indices[i + k]].push_back((int)soft.faces.size());
-		}
-		soft.faces.push_back(face);
-		// Clothes can have the same ones for their back
-		std::sort(face.begin(), face.end());
-		if (!options[0] && added.insert(face).second)
-			body->appendFace(soft.faces.back()[0], soft.faces.back()[1], soft.faces.back()[2]);
-	}
-	for (int i = 0; i < numVertices; ++i)
-	{
-		btVector3 normal(0, 0, 0);
-		for (int face : soft.facesOf[i])
-			normal += soft.getNormal(face);
-		soft.facesOf[i].clear();
-		for (int face : facesOfNodes[soft.nodes[i]])
-			if (soft.getNormal(face).dot(normal) > 0)
-				soft.facesOf[i].push_back(face);
-	}
+	soft.mesh.build(world.world.getWorldInfo(), soft.targets.data(), numVertices, indices, numIndices, options[0] != 0);
+	btSoftBody *body = soft.mesh.body.get();
 
 	const float *shape = settings + 2, *clusters = settings + 14, *material = settings + 20;
 	btSoftBody::Config &config = body->m_cfg;
@@ -284,12 +228,12 @@ void foxbt_attach(uint64_t pointer, int index, int vertex, int body)
 	{
 		btRigidBody *other = world.bodies[body].body.get();
 		// Joining two things that nothing moves divides by 0
-		if (soft.body->m_nodes[soft.nodes[vertex]].m_im > 0 || other->getInvMass() > 0)
-			soft.body->appendAnchor(soft.nodes[vertex], other, true);
+		if (soft.mesh.body->m_nodes[soft.mesh.nodes[vertex]].m_im > 0 || other->getInvMass() > 0)
+			soft.mesh.body->appendAnchor(soft.mesh.nodes[vertex], other, true);
 		return;
 	}
 	soft.pinned[vertex] = true;
-	soft.body->setMass(soft.nodes[vertex], 0);
+	soft.mesh.body->setMass(soft.mesh.nodes[vertex], 0);
 }
 
 void foxbt_setSoftTarget(uint64_t pointer, int index, const float *positions)
@@ -302,19 +246,8 @@ void foxbt_setSoftTarget(uint64_t pointer, int index, const float *positions)
 void foxbt_getSoftBody(uint64_t pointer, int index, const float *pose, float *positions, float *normals)
 {
 	btTransform inverse = toTransform(pose).inverse();
-	const SoftBody &soft = get(pointer).softBodies[index];
-	for (size_t i = 0; i < soft.nodes.size(); ++i)
-	{
-		btVector3 position = inverse * soft.body->m_nodes[soft.nodes[i]].m_x, normal(0, 0, 0);
-		for (int face : soft.facesOf[i])
-			normal += soft.getNormal(face);
-		normal = normal.length2() > 1e-12f ? inverse.getBasis() * normal.normalized() : btVector3(0, 1, 0);
-		for (int k = 0; k < 3; ++k)
-		{
-			positions[i * 3 + k] = position[k] / unit;
-			normals[i * 3 + k] = normal[k];
-		}
-	}
+	FoxSoftMesh &mesh = get(pointer).softBodies[index].mesh;
+	mesh.write([&](int node) { return inverse * mesh.body->m_nodes[node].m_x / unit; }, positions, normals);
 }
 
 void foxbt_setTargets(uint64_t pointer, const float *poses)
@@ -354,14 +287,14 @@ void foxbt_reset(uint64_t pointer)
 	}
 	for (SoftBody &soft : world.softBodies)
 	{
-		for (size_t i = 0; i < soft.nodes.size(); ++i)
+		for (size_t i = 0; i < soft.mesh.nodes.size(); ++i)
 		{
-			btSoftBody::Node &node = soft.body->m_nodes[soft.nodes[i]];
+			btSoftBody::Node &node = soft.mesh.body->m_nodes[soft.mesh.nodes[i]];
 			node.m_x = node.m_q = soft.targets[i];
 			node.m_v = node.m_f = btVector3(0, 0, 0);
 		}
-		soft.body->updateNormals();
-		soft.body->updateBounds();
+		soft.mesh.body->updateNormals();
+		soft.mesh.body->updateBounds();
 	}
 	world.solver.reset();
 }

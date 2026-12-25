@@ -51,7 +51,7 @@ class FoxPhysicsBody {
 	public var enabled(default, set):Bool = true;
 
 	/**
-		Enable it for small things that are very fast, so they don't go through other moving bodies
+		Enable it for small things that are very fast, so they don't go through other moving bodies. It's only for bodies with a single shape
 	**/
 	public var bullet(default, set):Bool = false;
 
@@ -99,7 +99,7 @@ class FoxPhysicsBody {
 		var q = FoxMathUtil.quaternionFromMatrix(object.transform);
 		current = [p.x, p.y, p.z, q.x, q.y, q.z, q.w];
 		previous = current.copy();
-		@:privateAccess __id = FoxBox3D.createBody(world.__id, type, Pointer.ofArray(current).constRaw, ID);
+		@:privateAccess __id = FoxPhysics.createBody(world.__id, type, Pointer.ofArray(current).constRaw, ID);
 		@:bypassAccessor this.type = type;
 	}
 
@@ -107,12 +107,12 @@ class FoxPhysicsBody {
 
 	public function addBox(width:Float, height:Float, depth:Float, ?options:FoxShapeOptions):FoxPhysicsBody {
 		var offset = setShape(options);
-		return check(FoxBox3D.addBox(__id, width, height, depth, Pointer.ofArray(offset).constRaw));
+		return check(FoxPhysics.addBox(__id, width, height, depth, Pointer.ofArray(offset).constRaw));
 	}
 
 	public function addSphere(radius:Float, ?options:FoxShapeOptions):FoxPhysicsBody {
 		var offset = setShape(options);
-		return check(FoxBox3D.addSphere(__id, radius, Pointer.ofArray(offset).constRaw));
+		return check(FoxPhysics.addSphere(__id, radius, Pointer.ofArray(offset).constRaw));
 	}
 
 	/**
@@ -120,35 +120,31 @@ class FoxPhysicsBody {
 	**/
 	public function addCapsule(radius:Float, height:Float, ?options:FoxShapeOptions):FoxPhysicsBody {
 		var offset = setShape(options);
-		return check(FoxBox3D.addCapsule(__id, radius, height, Pointer.ofArray(offset).constRaw));
+		return check(FoxPhysics.addCapsule(__id, radius, height, Pointer.ofArray(offset).constRaw));
 	}
 
 	/**
-		The shape of a mesh without its holes, with the scale of the object. It's simplified to 64 vertices
+		The shape of a mesh without its holes, with the scale of the object. It's simplified if it has more than 64 vertices
 	**/
 	public function addHull(mesh:FoxMesh, ?options:FoxShapeOptions):FoxPhysicsBody {
 		var points = getPoints(mesh), offset = setShape(options);
 		if(points.length < 12) return check(false);
-		return check(FoxBox3D.addHull(__id, Pointer.ofArray(points).constRaw, Std.int(points.length / 3), Pointer.ofArray(offset).constRaw));
+		return check(FoxPhysics.addHull(__id, Pointer.ofArray(points).constRaw, Std.int(points.length / 3), Pointer.ofArray(offset).constRaw));
 	}
 
 	/**
-		The exact shape of a mesh, only from its front, with the scale of the object. It's only for static bodies
+		The exact shape of a mesh, from both sides, with the scale of the object. It's only for static bodies
 	**/
 	public function addMesh(mesh:FoxMesh, ?options:FoxShapeOptions):FoxPhysicsBody {
 		if(type != FoxPhysicsBodyType.STATIC) {
 			FoxLog.warning("FoxPhysicsBody", "Only static bodies can use addMesh(), use addHull() instead");
 			return this;
 		}
-		var points = getPoints(mesh);
-		var buffer = mesh.buffers[FoxVertexBufferType.INDICES];
-		var read = buffer?.getReader(false);
-		var indices = read != null ? [for(i in 0...buffer.count) Std.int(read(i))] : [for(i in 0...Std.int(points.length / 3)) i];
+		var points = getPoints(mesh), indices = __getIndices(mesh, Std.int(points.length / 3));
 		if(indices.length < 3) return check(false);
-		faceNormals(mesh, points, indices);
 
 		setShape(options);
-		return check(FoxBox3D.addMesh(__id, Pointer.ofArray(points).constRaw, Std.int(points.length / 3), Pointer.ofArray(indices).constRaw, indices.length));
+		return check(FoxPhysics.addMesh(__id, Pointer.ofArray(points).constRaw, Std.int(points.length / 3), Pointer.ofArray(indices).constRaw, indices.length));
 	}
 
 	function check(added:Bool):FoxPhysicsBody {
@@ -170,31 +166,15 @@ class FoxPhysicsBody {
 		return points;
 	}
 
-	// Makes all triangles counterclockwise from where their normals point, or from their current front if there are no normals
-	function faceNormals(mesh:FoxMesh, points:Array<Float32>, indices:Array<Int>) {
-		var buffer = mesh.buffers[FoxVertexBufferType.NORMALS];
-		var read = buffer?.getReader(true);
-		var scale = object.globalScale;
-		var mirrored = scale.x * scale.y * scale.z < 0;
-		for(t in 0...Std.int(indices.length / 3)) {
-			var a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
-			var flip = mirrored;
-			if(read != null) {
-				inline function edge(i:Int, axis:Int):Float return points[i * 3 + axis] - points[a * 3 + axis];
-				inline function normal(axis:Int, scale:Float):Float return (read(a * buffer.components + axis) + read(b * buffer.components + axis) + read(c * buffer.components + axis)) / scale;
-				flip = (edge(b, 1) * edge(c, 2) - edge(b, 2) * edge(c, 1)) * normal(0, scale.x)
-					+ (edge(b, 2) * edge(c, 0) - edge(b, 0) * edge(c, 2)) * normal(1, scale.y)
-					+ (edge(b, 0) * edge(c, 1) - edge(b, 1) * edge(c, 0)) * normal(2, scale.z) < 0;
-			}
-			if(!flip) continue;
-			indices[t * 3 + 1] = c;
-			indices[t * 3 + 2] = b;
-		}
+	public static function __getIndices(mesh:FoxMesh, numVertices:Int):Array<Int> {
+		var buffer = mesh.buffers[FoxVertexBufferType.INDICES];
+		var read = buffer?.getReader(false);
+		return read != null ? [for(i in 0...buffer.count) Std.int(read(i))] : [for(i in 0...numVertices) i];
 	}
 
 	function setShape(options:FoxShapeOptions):Array<Float32> {
 		var material:Array<Float32> = [options?.density ?? 1.0, options?.friction ?? 0.6, options?.restitution ?? 0.0, options?.rollingResistance ?? 0.0];
-		FoxBox3D.setShape(Pointer.ofArray(material).constRaw, options?.sensor ?? false, options?.category ?? 1, options?.mask ?? -1);
+		FoxPhysics.setShape(Pointer.ofArray(material).constRaw, options?.sensor ?? false, options?.category ?? 1, options?.mask ?? -1);
 
 		var offset:Array<Float32> = [options?.offset?.x ?? 0.0, options?.offset?.y ?? 0.0, options?.offset?.z ?? 0.0, 0, 0, 0, 1];
 		if(options?.rotation != null) {
@@ -216,7 +196,7 @@ class FoxPhysicsBody {
 		if(__destroyed) return;
 		current = toPose(position, rotation);
 		previous = current.copy();
-		FoxBox3D.setPose(__id, Pointer.ofArray(current).constRaw);
+		FoxPhysics.setPose(__id, Pointer.ofArray(current).constRaw);
 		__apply(1);
 	}
 
@@ -224,7 +204,7 @@ class FoxPhysicsBody {
 		Gives it the velocity to be there after the next step, for kinematic bodies like platforms. Call it in every `physicsUpdate()`
 	**/
 	public function moveTo(position:Vector3D, ?rotation:Vector3D) {
-		if(!__destroyed) FoxBox3D.moveTo(__id, Pointer.ofArray(toPose(position, rotation)).constRaw, world.timeStep);
+		if(!__destroyed) FoxPhysics.moveTo(__id, Pointer.ofArray(toPose(position, rotation)).constRaw, world.timeStep);
 	}
 
 	function toPose(position:Vector3D, rotation:Vector3D):Array<Float32> {
@@ -242,7 +222,7 @@ class FoxPhysicsBody {
 	}
 
 	public function setVelocity(x:Float=0, y:Float=0, z:Float=0) {
-		if(!__destroyed) FoxBox3D.setVelocity(__id, false, x, y, z);
+		if(!__destroyed) FoxPhysics.setVelocity(__id, false, x, y, z);
 	}
 
 	/**
@@ -253,13 +233,13 @@ class FoxPhysicsBody {
 	}
 
 	public function setAngularVelocity(x:Float=0, y:Float=0, z:Float=0) {
-		if(!__destroyed) FoxBox3D.setVelocity(__id, true, x, y, z);
+		if(!__destroyed) FoxPhysics.setVelocity(__id, true, x, y, z);
 	}
 
 	function readVelocity(angular:Bool, output:Vector3D):Vector3D {
 		output ??= new Vector3D();
 		if(__destroyed) return output;
-		FoxBox3D.getVelocity(__id, angular, Pointer.ofArray(values).raw);
+		FoxPhysics.getVelocity(__id, angular, Pointer.ofArray(values).raw);
 		output.setTo(values[0], values[1], values[2]);
 		return output;
 	}
@@ -282,23 +262,23 @@ class FoxPhysicsBody {
 
 	function push(impulse:Bool, x:Float, y:Float, z:Float, point:Vector3D) {
 		if(__destroyed) return;
-		if(point == null) FoxBox3D.applyForce(__id, impulse, x, y, z);
-		else FoxBox3D.applyForceAt(__id, impulse, x, y, z, point.x, point.y, point.z);
+		if(point == null) FoxPhysics.applyForce(__id, impulse, x, y, z);
+		else FoxPhysics.applyForceAt(__id, impulse, x, y, z, point.x, point.y, point.z);
 	}
 
 	public function applyTorque(x:Float, y:Float, z:Float) {
-		if(!__destroyed) FoxBox3D.applyTorque(__id, false, x, y, z);
+		if(!__destroyed) FoxPhysics.applyTorque(__id, false, x, y, z);
 	}
 
 	public function applyAngularImpulse(x:Float, y:Float, z:Float) {
-		if(!__destroyed) FoxBox3D.applyTorque(__id, true, x, y, z);
+		if(!__destroyed) FoxPhysics.applyTorque(__id, true, x, y, z);
 	}
 
 	/**
 		Stops it from moving or rotating in some axes, for example `lock(false, false, false, true, true, true)` for a character that must not fall
 	**/
 	public function lock(x:Bool=false, y:Bool=false, z:Bool=false, rotationX:Bool=false, rotationY:Bool=false, rotationZ:Bool=false) {
-		if(!__destroyed) FoxBox3D.setLocks(__id, x, y, z, rotationX, rotationY, rotationZ);
+		if(!__destroyed) FoxPhysics.setLocks(__id, x, y, z, rotationX, rotationY, rotationZ);
 	}
 
 	// ------------- Used by the world -------------
@@ -345,30 +325,30 @@ class FoxPhysicsBody {
 	// ------------- Properties -------------
 
 	function set_type(v:FoxPhysicsBodyType):FoxPhysicsBodyType {
-		if(!__destroyed && v != this.type) FoxBox3D.setType(__id, v);
+		if(!__destroyed && v != this.type) FoxPhysics.setType(__id, v);
 		return this.type = v;
 	}
 
 	function get_mass():Float {
-		return __destroyed ? 0 : FoxBox3D.getMass(__id);
+		return __destroyed ? 0 : FoxPhysics.getMass(__id);
 	}
 
 	function get_awake():Bool {
-		return !__destroyed && FoxBox3D.isAwake(__id);
+		return !__destroyed && FoxPhysics.isAwake(__id);
 	}
 
 	function set_awake(v:Bool):Bool {
-		if(!__destroyed) FoxBox3D.setAwake(__id, v);
+		if(!__destroyed) FoxPhysics.setAwake(__id, v);
 		return v;
 	}
 
 	function set_enabled(v:Bool):Bool {
-		if(!__destroyed && v != this.enabled) FoxBox3D.setEnabled(__id, v);
+		if(!__destroyed && v != this.enabled) FoxPhysics.setEnabled(__id, v);
 		return this.enabled = v;
 	}
 
 	function set_bullet(v:Bool):Bool {
-		if(!__destroyed) FoxBox3D.setBullet(__id, v);
+		if(!__destroyed) FoxPhysics.setBullet(__id, v);
 		return this.bullet = v;
 	}
 
@@ -391,7 +371,7 @@ class FoxPhysicsBody {
 	}
 
 	function tune() {
-		if(!__destroyed) FoxBox3D.setTuning(__id, gravityScale, linearDamping, angularDamping);
+		if(!__destroyed) FoxPhysics.setTuning(__id, gravityScale, linearDamping, angularDamping);
 	}
 
 	/**
@@ -401,7 +381,7 @@ class FoxPhysicsBody {
 		if(__destroyed) return;
 		__destroyed = true;
 		world.bodies.remove(ID);
-		FoxBox3D.destroyBody(__id);
+		FoxPhysics.destroyBody(__id);
 		for(signal in [onContactBegin, onContactEnd, onSensorEnter, onSensorExit]) signal.removeAll();
 		onHit.removeAll();
 	}

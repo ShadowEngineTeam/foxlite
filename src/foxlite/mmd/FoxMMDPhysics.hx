@@ -3,14 +3,11 @@ package foxlite.mmd;
 #if (cpp && !macro)
 import cpp.Float32;
 import cpp.Pointer;
-import cpp.RawPointer;
 import cpp.UInt64;
 import foxlite.math.FoxMathUtil;
 import foxlite.mmd.FoxMMDData;
-import foxlite.mesh.FoxMesh;
-import foxlite.mesh.buffer.FoxVertexBuffer;
 import foxlite.mesh.buffer.FoxVertexBufferType;
-import haxe.io.Bytes;
+import foxlite.physics.FoxSoftMesh;
 import lime.utils.Float32Array;
 
 /**
@@ -218,19 +215,12 @@ class FoxMMDPhysics {
 	A mesh of a `FoxMMD` that bends, like clothes or a rope
 **/
 @:access(foxlite.mmd)
-@:access(foxlite.mesh.FoxMesh)
 private class FoxMMDSoftBody {
 	final physics:FoxMMDPhysics;
 	final index:Int;
 	final data:FoxMMDSoftBodyData;
 
-	// shortcut: the shape keys of its mesh don't work while it moves, blend them in the targets if a model needs it
-	final original:FoxMesh;
-	final mesh:FoxMesh;
-	final replaced:Array<FoxVertexBuffer> = [];
-	final positions:Float32Array;
-	final normals:Float32Array;
-
+	final mesh:FoxSoftMesh;
 	final targets:Array<Float32>;
 	final pins:Array<Int> = [];
 
@@ -252,26 +242,12 @@ private class FoxMMDSoftBody {
 		}
 
 		// Its vertices only follow the first bone, so they can be anywhere
-		var model = physics.mmd.model;
-		original = model.meshes[data.mesh];
-		mesh = original.copy();
-		mesh.shapeKeys = [];
-		mesh.bounds = null;
-		positions = add(FoxVertexBufferType.VERTICES, 3, count);
-		normals = add(FoxVertexBufferType.NORMALS, 3, count);
-		add(FoxVertexBufferType.BONE_INDICES, 4, count);
-		var weights = add(FoxVertexBufferType.WEIGHTS, 4, count);
+		mesh = new FoxSoftMesh(physics.mmd.model, data.mesh, count);
+		mesh.add(FoxVertexBufferType.BONE_INDICES, 4, count);
+		var weights = new Float32Array(count * 4);
 		for(i in 0...count) weights[i * 4] = 1;
-		for(type in [FoxVertexBufferType.SKIN_CENTERS, FoxVertexBufferType.SKIN_OFFSETS]) mesh.__replaceBuffer(type, null);
-		model.setMeshAt(data.mesh, mesh);
-	}
-
-	function add(type:Int, components:Int, count:Int):Float32Array {
-		var buffer = new FoxVertexBuffer(count, components, true), values = new Float32Array(count * components);
-		buffer.uploadFromTypedArray(values);
-		mesh.__replaceBuffer(type, buffer);
-		replaced.push(buffer);
-		return values;
+		mesh.add(FoxVertexBufferType.WEIGHTS, 4, count, weights);
+		for(type in [FoxVertexBufferType.SKIN_CENTERS, FoxVertexBufferType.SKIN_OFFSETS]) mesh.remove(type);
 	}
 
 	/**
@@ -314,23 +290,14 @@ private class FoxMMDSoftBody {
 		FoxMMD.multiply(physics.rootRotation, 0, mmd.rotations, 0, q, 0);
 		for(c in 0...3) pose[c] = v[c] + physics.rootPosition[c];
 		for(c in 0...4) pose[3 + c] = q[c];
-		FoxBullet.getSoftBody(physics.world, index, Pointer.ofArray(pose).constRaw, pointer(positions), pointer(normals));
-		if(!(Math.abs(positions[0]) < 1e4)) physics.mustReset = true;
+		FoxBullet.getSoftBody(physics.world, index, Pointer.ofArray(pose).constRaw, FoxSoftMesh.pointer(mesh.positions), FoxSoftMesh.pointer(mesh.normals));
+		if(!(Math.abs(mesh.positions[0]) < 1e4)) physics.mustReset = true;
 
-		mesh.buffers[FoxVertexBufferType.VERTICES].updateFromTypedArray(positions);
-		mesh.buffers[FoxVertexBufferType.NORMALS].updateFromTypedArray(normals);
-		mesh.calculateBounds(positions);
-		mmd.model.buildMeshBoundsCache();
-	}
-
-	static function pointer(values:Float32Array):RawPointer<Float32> {
-		return cast Pointer.ofArray((values.buffer:Bytes).getData()).raw;
+		mesh.upload();
 	}
 
 	public function destroy() {
-		var model = physics.mmd.model;
-		if(model.meshes != null && model.meshes[data.mesh] == mesh) model.setMeshAt(data.mesh, original);
-		for(buffer in replaced) buffer.dispose();
+		mesh.destroy();
 	}
 }
 #end

@@ -85,6 +85,9 @@ static std::string toString(ufbx_string s)
 	return std::string(s.data, s.length);
 }
 
+// Other files have structures with the same names
+namespace
+{
 struct Vertex
 {
 	float position[3];
@@ -1200,6 +1203,7 @@ struct Converter
 		return file + binary;
 	}
 };
+} // namespace
 
 static bool openFile(void *open, ufbx_stream *stream, const char *path, size_t length, const ufbx_open_file_info *info)
 {

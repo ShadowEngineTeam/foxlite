@@ -41,12 +41,13 @@ Many things can change throughout its lifecycle, many things are way too simple 
 
 	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Custom shaders](#custom-shaders)
 - [x] Frustum culling
-- [x] Physics with [box3d](https://github.com/erincatto/box3d), only for native targets (C++)
+- [x] Physics with [Bullet](https://github.com/bulletphysics/bullet3), only for native targets (C++)
 
 	- `var world = new FoxPhysicsWorld(); scene.physicsWorld = world;` then `world.add(model, FoxPhysicsBodyType.DYNAMIC).addBox(1, 1, 1);`
 	- Shapes are `addBox`, `addSphere`, `addCapsule`, `addHull` and `addMesh` (for static bodies), and sensors with `{sensor: true}`
 	- `world.raycast(from, to)` finds bodies, `body.onHit`, `onContactBegin` and `onSensorEnter` tell when they touch
-- [x] MikuMikuDance models with the physics of [Bullet](https://github.com/bulletphysics/bullet3), soft bodies too (only for native targets)
+	- `world.addSoftBody(model)` makes cloth and soft things, `world.addRope(from, to)` makes ropes, and `attach(point, 0.01, body)` holds them
+- [x] MikuMikuDance models with their physics, soft bodies too (only for native targets)
 - [x] Away3D's AWD1/2 models support (`FoxAWDLoader.load`, with their material effects, cameras, skyboxes and projectors)
 - [x] More model formats: FBX (only for native targets), VRM, PMX, PMD, DAE, STL and PLY (`FoxModelLoader.load`)
 - [ ] Foxlite Godot export plugin

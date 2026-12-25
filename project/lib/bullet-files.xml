@@ -48,6 +48,7 @@
 		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/btSoftSoftCollisionAlgorithm.cpp" />
 		<file name="${haxelib:foxlite}/project/lib/bullet/src/BulletSoftBody/poly34.cpp" />
 		<file name="${haxelib:foxlite}/project/src/FoxBullet.cpp" />
+		<file name="${haxelib:foxlite}/project/src/FoxPhysics.cpp" />
 	</files>
 
 	<target id="haxe">
