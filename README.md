@@ -40,7 +40,7 @@ Many things can change throughout its lifecycle, many things are way too simple 
 - [x] Shape keys support for gltf models
 - [x] Simplify custom shaders (QOL improvements like function overriding)
 
-	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Custom shaders](#custom-shaders)
+	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Shaders](docs/guide/shaders.md)
 - [x] Frustum culling
 - [x] Physics with [Bullet](https://github.com/bulletphysics/bullet3), only for native targets (C++)
 
@@ -53,111 +53,29 @@ Many things can change throughout its lifecycle, many things are way too simple 
 - [x] More model formats: FBX (only for native targets), VRM, PMX, PMD, DAE, STL and PLY (`FoxModelLoader.load`)
 - [ ] Foxlite Godot export plugin
 
-## Requirements
-
-- haxe (>=4.0.0)
-
-- lime
-
-- openfl
-
-- flixel
-
-  
-
-### Setup guides:
-
-  
-
-[Haxeflixel Setup](https://haxeflixel.com/documentation/getting-started/)
-
-  
-  
-
 ## Installation
 
-  
-
-Install it via git:
+It needs Haxe 4.3 or newer, and versions of Lime, OpenFL and Flixel that have bgfx:
 
 ```bash
-
+haxelib git lime https://github.com/ShadowEngineTeam/lime
+haxelib git openfl https://github.com/ShadowEngineTeam/openfl
+haxelib git flixel https://github.com/ShadowEngineTeam/flixel
+haxelib git hxcpp https://github.com/ShadowEngineTeam/libhxcpp
 haxelib git foxlite https://github.com/ShadowEngineTeam/foxlite
-
 ```
-
-  
 
 On your `Project.xml`, under `<project>` add this line:
 
 ```xml
-
 <haxelib name="foxlite"/>
-
 ```
 
-  
-  
-  ## Guides
-Currently, there's not a lot of guides because I'm the only one developing this focusing more on the code, but people have made some to help you get started.
+## Guide
 
-- Check this small guide adapted by [@clairedeluneee](https://github.com/clairedeluneee)! https://github.com/clairedeluneee/codename-website/blob/upstream-reformat/wiki/modding/advanced/3d/index.md
+**[Read the guide](docs/guide/README.md)**, it goes from a first cube to physics, custom shaders and post-processing.
 
-Also check out the [API Docs!](https://dwdvil.github.io/foxlite-api-docs/)
-  
-
-### Custom shaders
-
-Put this in `assets/shaders/wave.glsl` and use it with `FoxMaterial.createCustom("wave")`. Lights, shadows, skinning and instancing keep working, and all the functions are optional:
-
-```glsl
-uniform float time; // material.params.set("time", 1.0)
-
-void vertex(inout FoxVertex v) {
-	v.position.y += sin(v.position.x + time); // Also normal, uv and color
-}
-
-void fragment(inout FoxSurface s) {
-	s.color.rgb *= vec3(s.uv, 1.0); // Also normal, roughness, metallic, specular, emission and ambient
-}
-
-void shade(inout FoxLight l) {
-	l.diffuse = floor(l.diffuse * 3.0) / 3.0; // For each light, also specular and color
-}
-
-void finish(inout vec4 color, FoxSurface s) {
-	color.rgb = 1.0 - color.rgb; // After the lights
-}
-```
-
-Add `#pragma base foxlite/minimal` if it doesn't need lights. If `vertex` moves the mesh far, increase the `cullMargin` of the model.
-
-### Models
-`FoxModelLoader` loads `.gltf`, `.glb`, `.vrm`, `.fbx`, `.pmx`, `.pmd`, `.dae`, `.obj`, `.stl`, `.ply` and `.awd` files:
-```haxe
-var model = FoxModelLoader.load("models/fox.fbx");
-scene.add(model.scenes[0]);
-model.scenes[0].animation?.play("Run");
-```
-
-Each format has its own loader too, like `FoxVRMLoader`. It knows the bones and expressions of an avatar, and its hair and clothes move with it:
-```haxe
-var vrm = FoxVRMLoader.load("models/avatar.vrm").vrm;
-scene.add(vrm.scene);
-vrm.setExpression("happy", 1);
-vrm.bones.get("head").setAngle(0, 20, 0);
-vrm.lookAt = camera;
-```
-
-The models of MikuMikuDance have inverse kinematics, morphs, spherical skinning (SDEF and QDEF) and physics with soft bodies (only for native targets), and play `.vmd` motions:
-```haxe
-var miku = FoxPMXLoader.load("models/miku.pmx").mmd;
-scene.add(miku.scene);
-miku.addMotion("motions/dance.vmd");
-miku.scene.animation.play("dance");
-miku.setMorph("笑い", 1);
-```
-`FoxVMDLoader.loadCamera` loads the motions of cameras.
+This version has things that the original foxlite doesn't, so the API docs of that one don't match. To make them for this one, install [dox](https://github.com/HaxeFoundation/dox) with `haxelib install dox` and run `docs/docs.sh`, or `docs\docs.bat` on Windows. They'll be in `pages`.
 
 ## Setting up for Haxelib (dev)
 

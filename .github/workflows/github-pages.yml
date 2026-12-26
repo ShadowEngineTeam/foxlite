@@ -1,9 +1,7 @@
-# TESTING
-# Edit of https://github.com/MAJigsaw77/hxvlc/blob/main/.github/workflows/github-pages.yml
 name: Github-Pages
 on: workflow_dispatch
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 concurrency:
@@ -12,34 +10,35 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@main
 
       - name: Setup Haxe
-        uses: krdlab/setup-haxe@master
+        uses: ShadowEngineTeam/setup-haxe@main
         with:
           haxe-version: 4.3.7
 
       - name: Installing Haxe Libraries
         run: |
-          haxelib install lime --quiet
-          haxelib install openfl --quiet
-          haxelib install flixel --quiet
+          haxelib git lime https://github.com/ShadowEngineTeam/lime --quiet
+          haxelib git openfl https://github.com/ShadowEngineTeam/openfl --quiet
+          haxelib git flixel https://github.com/ShadowEngineTeam/flixel --quiet
+          haxelib git hxcpp https://github.com/ShadowEngineTeam/libhxcpp --quiet
           haxelib install dox --quiet
           haxelib dev foxlite .
 
       - name: Creating Documentation Site
         run: chmod +x docs/docs.sh && docs/docs.sh
 
-      - name: Pushing changes to pages repository
-        uses: cpina/github-action-push-to-another-repository@main
-        env:
-          API_TOKEN_GITHUB: ${{ secrets.PAGES_TOKEN }}
+      - name: Uploading the site
+        uses: actions/upload-pages-artifact@main
         with:
-          source-directory: 'pages'
-          destination-github-username: 'dwdvIl'
-          destination-repository-name: 'foxlite-api-docs'
-          target-branch: 'master'
-          user-email: 'actions@github.com'
-          user-name: 'GitHub Actions'
+          path: pages
+
+      - name: Deploying to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@main

@@ -2,6 +2,7 @@
 -D doc-gen
 --class-path src
 --cpp docs/.bin
+--no-output
 --library flixel
 --library openfl
 --library lime
