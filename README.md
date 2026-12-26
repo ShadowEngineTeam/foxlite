@@ -40,7 +40,7 @@ Many things can change throughout its lifecycle, many things are way too simple 
 - [x] Shape keys support for gltf models
 - [x] Simplify custom shaders (QOL improvements like function overriding)
 
-	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Shaders](docs/guide/shaders.md)
+	- A single `shaders/<name>.glsl` with a `vertex` and/or `fragment` function, check [Shaders](https://github.com/ShadowEngineTeam/foxlite/wiki/Shaders)
 - [x] Frustum culling
 - [x] Physics with [Bullet](https://github.com/bulletphysics/bullet3), only for native targets (C++)
 
@@ -73,9 +73,10 @@ On your `Project.xml`, under `<project>` add this line:
 
 ## Guide
 
-**[Read the guide](docs/guide/README.md)**, it goes from a first cube to physics, custom shaders and post-processing.
+- **[Guide](https://github.com/ShadowEngineTeam/foxlite/wiki)**, from a first cube to physics, custom shaders and post-processing.
+- **[API docs](https://shadowengineteam.github.io/foxlite/)** of every class.
 
-This version has things that the original foxlite doesn't, so the API docs of that one don't match. To make them for this one, install [dox](https://github.com/HaxeFoundation/dox) with `haxelib install dox` and run `docs/docs.sh`, or `docs\docs.bat` on Windows. They'll be in `pages`.
+This version has things that the original foxlite doesn't, so the guides and docs of that one may not match.
 
 ## Setting up for Haxelib (dev)
 
