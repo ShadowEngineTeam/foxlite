@@ -589,14 +589,23 @@ class FoxRenderer {
 		useMaterialState(material, shader);
 	}
 
-	public static function useMaterialForShadow(context:Context3D, material:FoxMaterial, ?shader:FoxShader) {
+	/**
+		@param tintStart If it isn't 0, it colors the light instead of blocking it, check `FoxLightData.getTintStart()`
+	**/
+	public static function useMaterialForShadow(context:Context3D, material:FoxMaterial, ?shader:FoxShader, tintStart:Float=0) {
 		shader ??= material.shader?.shadow ?? FoxRenderer.MISSING_SHADER.shadow;
 		var bgfx = context.bgfx;
 		
 		FoxRenderer.useShader(shader);
 
-		// TODO: Enable color for colored shadows
-		__state = bgfx.STATE_WRITE_Z | bgfx.STATE_DEPTH_TEST_LESS;
+		if(tintStart > 0) {
+			// The colors are multiplied, and the alpha is how close to the light the closest one is
+			__state = bgfx.STATE_WRITE_RGB | bgfx.STATE_WRITE_A | bgfx.STATE_DEPTH_TEST_LESS
+				| bgfx.blendFuncSeparate(bgfx.STATE_BLEND_DST_COLOR, bgfx.STATE_BLEND_ZERO, bgfx.STATE_BLEND_ONE, bgfx.STATE_BLEND_ONE)
+				| (bgfx.STATE_BLEND_EQUATION_MAX << 3);
+		}
+		else __state = bgfx.STATE_WRITE_Z | bgfx.STATE_DEPTH_TEST_LESS;
+		shader.setFloat("coloredShadow", tintStart);
 		__culling = material.shadowCulling; // Preferrably FRONT
 		useMaterialState(material, shader);
 	}

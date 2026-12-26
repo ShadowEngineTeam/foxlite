@@ -32,6 +32,7 @@ Many things can change throughout its lifecycle, many things are way too simple 
 
 	- Use a `FoxFramebufferCubemap` as the target of a pass to render everything around the camera, for reflections or a `FoxCubemapSky`
 	- `light.shadow = true` works with all the lights
+	- Models with `castColoredShadows` color the light that goes through them, like stained glass
 - [x] Use a general texture projector system for shadows (reduces varying count for old GPUs)
 - [x] LOD system (tessellation is not available, so it has to be done manually)
 

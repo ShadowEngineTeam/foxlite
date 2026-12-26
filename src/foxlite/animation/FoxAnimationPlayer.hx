@@ -69,6 +69,7 @@ class FoxAnimationPlayer extends FoxAnimationLinker {
 
 	var __reset:Bool = false;
 	var __playFrame:Bool = true;
+	var __goingBack:Bool = false; // The other direction of a ping-pong
 
 	// Events
 	public var onLoop:FlxTypedSignalImpl<()->Void> = new FlxTypedSignalImpl();
@@ -94,16 +95,23 @@ class FoxAnimationPlayer extends FoxAnimationLinker {
 			return;
 		}
 		
-		time = curAnim.loop ? FoxMathUtil.glslMod(time, curAnim.duration) : FoxMathUtil.glslClamp(time, 0, curAnim.duration);
-		var tDir = reverse ? -1 : 1;
+		// The end isn't the start, that's where it begins in reverse
+		time = curAnim.loop && !curAnim.pingPong && time != curAnim.duration ? FoxMathUtil.glslMod(time, curAnim.duration) : FoxMathUtil.glslClamp(time, 0, curAnim.duration);
+		var backwards = reverse != __goingBack;
+		var tDir = backwards ? -1 : 1;
 		
-		interpolateTracks(time, tDir, curAnim, trackData.get(curAnim.name), __playFrame, __reset ? (reverse ? 0xFFFFFFF : 0) : -1);
+		interpolateTracks(time, tDir, curAnim, trackData.get(curAnim.name), __playFrame, __reset ? (backwards ? 0xFFFFFFF : 0) : -1);
+		__reset = false;
 
-		time += (reverse ? -dt : dt) * timeScale;
+		time += (backwards ? -dt : dt) * timeScale;
 
-		if(!reverse && time > curAnim.duration || reverse && time < 0) { 
+		if(!backwards && time > curAnim.duration || backwards && time < 0) { 
 			// End hit
-			if(curAnim.loop) { // TODO: Add LoopModes and parse (0 = none, 1 = linear, 2 = pingpong)
+			if(curAnim.loop) {
+				if(curAnim.pingPong) {
+					time = FoxMathUtil.glslClamp(backwards ? -time : 2 * curAnim.duration - time, 0, curAnim.duration);
+					__goingBack = !__goingBack;
+				}
 				queryReset();
 				onLoop.dispatch();
 			}
@@ -228,6 +236,8 @@ class FoxAnimationPlayer extends FoxAnimationLinker {
 		if(curAnim == null) return;
 		if(reversed != null) reverse = reversed;
 		__playFrame = true;
+		__goingBack = false;
+		queryReset();
 		playing = true;
 		seek(from ?? (reverse ? curAnim.duration : 0));
 	}

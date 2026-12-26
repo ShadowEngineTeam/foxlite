@@ -17,6 +17,7 @@ class FoxBlendSource extends FoxBaseNode {
 	public var timeScale:Float = 1;
 	public var reverse:Bool = false;
 	public var loop:Bool = false;
+	var __goingBack:Bool = false; // The other direction of a ping-pong
 	var __seekIndex:Int = -1;
 
 	/**
@@ -38,12 +39,17 @@ class FoxBlendSource extends FoxBaseNode {
 
 		initialize(player.trackData.get(animName));
 		
-		time = loop ? FoxMathUtil.glslMod(time, animation.duration) : FoxMathUtil.glslClamp(time, 0, animation.duration);
-		player.interpolateTracks(time, reverse ? -1 : 1, animation, data, false, __seekIndex);
+		time = loop && !animation.pingPong && time != animation.duration ? FoxMathUtil.glslMod(time, animation.duration) : FoxMathUtil.glslClamp(time, 0, animation.duration);
+		var backwards = reverse != __goingBack;
+		player.interpolateTracks(time, backwards ? -1 : 1, animation, data, false, __seekIndex);
 
-		time += (reverse ? -blender.delta : blender.delta) * timeScale;
-		if(!reverse && time > animation.duration || reverse && time < 0) { // End hit
-			if(loop) __seekIndex = reverse ? 0xFFFFFFF : 0;
+		time += (backwards ? -blender.delta : blender.delta) * timeScale;
+		if(!backwards && time > animation.duration || backwards && time < 0) { // End hit
+			if(loop && animation.pingPong) {
+				time = FoxMathUtil.glslClamp(backwards ? -time : 2 * animation.duration - time, 0, animation.duration);
+				__goingBack = !__goingBack;
+			}
+			if(loop) __seekIndex = reverse != __goingBack ? 0xFFFFFFF : 0;
 		}
 		else __seekIndex = -1;
 	}

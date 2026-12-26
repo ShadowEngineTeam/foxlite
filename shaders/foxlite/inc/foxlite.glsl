@@ -68,6 +68,15 @@ out vec4 _GL_DRAW_BUFFERS[1];
 
 // -------------------------------------------------
 
+#if defined(SHADOW_PASS) && defined(FRAGMENT)
+uniform float coloredShadow; // The depth that is 0 in the alpha, or 0 if it isn't colored
+
+// What the light is multiplied by, then how close to it this is. Check FoxModel.castColoredShadows
+vec4 shadowColor(vec4 albedo) {
+	return coloredShadow > 0.0 ? vec4(mix(vec3(1.0), albedo.rgb, clamp(albedo.a, 0.0, 1.0)), max(coloredShadow - gl_FragCoord.z, 0.0)) : albedo;
+}
+#endif
+
 // User uniforms
 uniform vec2 iResolution;		// Camera Viewport size
 

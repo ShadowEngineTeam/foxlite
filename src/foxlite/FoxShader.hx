@@ -127,6 +127,13 @@ class FoxShader {
 	public var __fragSource:String;
 	public var __vertSource:String;
 
+	// Without the flags, for recompile()
+	var __fragOriginal:String;
+	var __vertOriginal:String;
+
+	// Where it is in the cache
+	var __cacheKey:String;
+
 	/**
 		The preprocessor flags for this shader.
 	**/
@@ -140,6 +147,9 @@ class FoxShader {
 
 	public static function fromSources(vert:String, frag:String, ?flags:Array<String>, ?output:FoxShader):FoxShader {
 		var shader = output ?? new FoxShader();
+		shader.__fragOriginal = frag;
+		shader.__vertOriginal = vert;
+		shader.shaderDefines.resize(0);
 
 		// #include preprocessor
 		vert = FoxShader.processIncludes(vert);
@@ -170,7 +180,6 @@ class FoxShader {
 		shader.__isBillboard = flags.contains("BILLBOARD") || flags.contains("BILLBOARD_Y");
 
 		// Save sources
-		// TODO: Save original sources somewhere, so recompile() actually works
 		shader.__fragSource = frag;
 		shader.__vertSource = vert;
 		shader.__needsCompiling = true;
@@ -182,7 +191,6 @@ class FoxShader {
 		}
 
 		// Shadow shader
-		// TODO: same of the above
 		var shadowShader = new FoxShader();
 		var shadowCheck = FoxShader.PRAGMA_SHADOW_PROGRAM;
 		shadowShader.__fragSource = StringTools.replace(frag, shadowCheck, "#define SHADOW_PASS");
@@ -348,6 +356,7 @@ class FoxShader {
 			var shader = new FoxShader();
 			shader.assetsKey = name;
 			if(FoxShader.fromCode(Assets.getText(code), flags, null, shader) == null) return null;
+			shader.__cacheKey = name + defHash;
 			FoxCache.shaders().set(name + defHash, shader);
 			return shader;
 		}
@@ -369,6 +378,7 @@ class FoxShader {
 		var shader = new FoxShader();
 		shader.assetsKey = name;
 		FoxShader.fromSources(vert, frag, flags, shader);
+		shader.__cacheKey = name + defHash;
 		#if foxlite_verbose
 		FoxLog.log("FoxShader", "Add shader to cache: " + name + defHash);
 		#end
@@ -489,6 +499,8 @@ class FoxShader {
 		var shader = new FoxShader();
 		shader.__fragSource = shaderA.__fragSource;
 		shader.__vertSource = shaderB.__vertSource;
+		shader.__fragOriginal = shaderA.__fragOriginal;
+		shader.__vertOriginal = shaderB.__vertOriginal;
 		shader.__needsCompiling = true;
 		shader.shadow = shaderB.shadow; // Use vertex shadow program
 		return shader;
@@ -520,33 +532,22 @@ class FoxShader {
 	/**
 		Recompiles this shader using the cached `vert` and `frag` sources.
 
-		Optionally you can provide a new shader flags array.
+		Optionally you can provide a new shader flags array, that replaces the ones it had.
 	**/
 	public function recompile(?flags:Array<String>) {
-		if(flags == null) flags = FoxShader.sanitizeFlags(shaderDefines);
+		flags = FoxShader.sanitizeFlags(flags ?? shaderDefines);
 		disposeProgram();
 		uniformCache.clear();
+		FoxShader.fromSources(__vertOriginal, __fragOriginal, flags, this);
+		__isCombined = false;
 
-		// Check in cache if we have a shader with these flags from the assetsKey
-		// And use its programs instead
+		if(__cacheKey == null) return;
+		var cache = FoxCache.shaders();
+		if(cache.get(__cacheKey) == this) cache.remove(__cacheKey);
 		var defHash = flags.toString();
 		if(!StringTools.startsWith(defHash, '[')) defHash = '[$defHash]';
-
-		var cache = FoxCache.shaders().get(assetsKey + defHash);
-		if(cache != null) {
-			program = cache.program;
-			shadow.program = cache.shadow?.program;
-			__isCombined = true;
-			
-			initCache();
-			__needsCompiling = false;
-			shadow.__needsCompiling = false;
-			FoxCache.shaders().set(assetsKey + defHash, this);
-		}
-		else {
-			FoxShader.fromSources(__vertSource, __fragSource, flags, this);
-			__isCombined = false;
-		}
+		__cacheKey = assetsKey + defHash;
+		if(!cache.exists(__cacheKey)) cache.set(__cacheKey, this);
 	}
 
 	/*
@@ -664,7 +665,7 @@ class FoxShader {
 		disposeProgram();
 		textureInput.clear();
 		uniformCache.clear();
-		if(assetsKey != null) FoxCache.shaders().remove(assetsKey + ':' + shaderDefines);
+		if(__cacheKey != null && FoxCache.shaders().get(__cacheKey) == this) FoxCache.shaders().remove(__cacheKey);
 		shadow?.destroy();
 	}
 }

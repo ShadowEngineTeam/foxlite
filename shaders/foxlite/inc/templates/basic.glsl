@@ -265,7 +265,7 @@ void mainFrag_basic() {
 
 	#ifdef SHADOW_PASS
 	// Stop code here, we don't need any extra operations
-	gl_FragData[0] = albedo;
+	gl_FragData[0] = shadowColor(albedo);
 	return;
 	#endif
 

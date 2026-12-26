@@ -31,6 +31,7 @@ import foxlite.lights.FoxLightType;
 import foxlite.loaders.FoxLoaderUtil;
 import foxlite.material.FoxMaterial;
 import foxlite.math.FoxMathUtil;
+import foxlite.mesh.FoxMesh;
 import foxlite.renderer.FoxRenderer;
 import foxlite.system.FoxDrawTree;
 import foxlite.system.FoxDrawTreeNode;
@@ -106,9 +107,9 @@ class FoxRenderPass {
 	public var __shadowMapRegion:Rectangle = new Rectangle();
 
 	/**
-		This is the portion of the screen that will be clipped for rendering.
-		
-		__Note:__ This option is not implemented yet.
+		If it isn't empty, nothing is drawn outside of this portion of the screen. It starts at the bottom left, like `region`.
+
+		__Note:__ Clearing the framebuffer ignores it.
 	**/
 	public var scissor:Rectangle = new Rectangle(0, 0, 0, 0);
 
@@ -152,8 +153,9 @@ class FoxRenderPass {
 		var isCubemap = framebuffer.isCubemap();
 		if(isCubemap) sidePlanes.fromProjection(camera.projectionMatrix);
 
-		function isVisible(m:FoxModel):Bool {
+		function isVisible(m:FoxModel, mesh:FoxMesh):Bool {
 			if(visibilityLayers & m.layers == 0) return false;
+			if(camera.doFrustumCulling && !m.isMeshVisible(mesh, isCubemap ? sidePlanes : camera.frustumPlanes, camera.viewMatrix)) return false;
 			// What was culled is for where the camera looks at
 			return isCubemap ? !m.frustumCulling || !camera.doFrustumCulling || !m.hasBounds
 				|| sidePlanes.overlapsBox(m.worldBounds.getTransformed(camera.viewMatrix, BoundingBox.__tempBounds2)) : !m.culled;
@@ -174,7 +176,7 @@ class FoxRenderPass {
 		}
 		else if(clearDepthAndStencil) FoxRenderer.clearDepthStencil();
 		FoxRenderer.setViewport(Std.int(region.x), Std.int(region.y), Std.int(region.width), Std.int(region.height));
-		//FoxRenderer.setScissorRect(scissor);
+		FoxRenderer.setScissorRect(scissor);
 
 		for(g in groups) {
 			var tree = drawGroups[g];
@@ -210,6 +212,8 @@ class FoxRenderPass {
 			}
 		}
 
+		FoxRenderer.setScissorRect(null);
+
 		// Generate mipmaps for framebuffer textures with mipmap filtering enabled
 		for(tex in framebuffer.colorBuffers) if(tex.mipFilter != FoxMipFilter.MIPNONE) tex.generateMipmaps();
 
@@ -219,8 +223,10 @@ class FoxRenderPass {
 	/**
 		Renders all models in shadow mode, this makes use of the `SHADOW_PASS` preprocessor
 		in the shaders, and lights matrices.
+
+		@param tintStart If there are models with `castColoredShadows`, what `FoxLightData.getTintStart()` gives for the light
 	**/
-	public function shadowPass(light:FoxBaseLight, camera:FoxCamera, drawGroups:Array<FoxDrawTree>, shadowFramebuffer:FoxFramebuffer) {
+	public function shadowPass(light:FoxBaseLight, camera:FoxCamera, drawGroups:Array<FoxDrawTree>, shadowFramebuffer:FoxFramebuffer, tintStart:Float=0) {
 		var context = shadowFramebuffer.context;
 		var glTex = shadowFramebuffer.glTexture;
 		var visibilityLayers = camera.modelLayers;
@@ -234,14 +240,16 @@ class FoxRenderPass {
 		var viewMatrix = light.viewMatrix;
 		lightPlanes.fromProjection(light.projectionMatrix);
 
-		for(g in groups) {
+		for(isColored in (tintStart > 0 ? [false, true] : [false])) for(g in groups) {
+			if(drawGroups[g] == null) continue;
 			for(data in drawGroups[g]) {
 				var mat = data.material ?? FoxRenderer.MISSING_MATERIAL;
 				if(!mat.depthTest) continue; // Skip non-depth tested meshes
 
 				// Filter by models that can cast shadows and the light can see, even if the camera can't
-				if(!filter(data, m -> m.castShadows && visibilityLayers & m.layers != 0 && (!m.frustumCulling || !m.hasBounds
-					|| lightPlanes.overlapsBox(m.worldBounds.getTransformed(viewMatrix, BoundingBox.__tempBounds2))))) continue;
+				if(!filter(data, (m, mesh) -> m.castShadows && (tintStart > 0 && m.castColoredShadows) == isColored && visibilityLayers & m.layers != 0
+					&& (!m.frustumCulling || !m.hasBounds || lightPlanes.overlapsBox(m.worldBounds.getTransformed(viewMatrix, BoundingBox.__tempBounds2)))
+					&& m.isMeshVisible(mesh, lightPlanes, viewMatrix))) continue;
 
 				var matShader = shader ?? mat.shader ?? FoxRenderer.MISSING_SHADER;
 
@@ -254,7 +262,7 @@ class FoxRenderPass {
 				iResolution.setTo(glTex.__width, glTex.__height);
 				matShader.setVector2("iResolution", iResolution);
 
-				FoxRenderer.useMaterialForShadow(context, mat, matShader);
+				FoxRenderer.useMaterialForShadow(context, mat, matShader, isColored ? tintStart : 0);
 				
 				// Render from the perspective of the light source
 				matShader.setMatrix4("projection", light.projectionMatrix);
@@ -272,16 +280,25 @@ class FoxRenderPass {
 		clearShadowMap = false;
 		if(prevClear && shadowLights.length > 0) lightData.clearShadowMaps();
 
+		var colored = shadowLights.length > 0 && hasColoredShadows(camera, drawGroups);
+		if(colored) lightData.enableColoredShadows();
+
 		for(i=>light in shadowLights) {
 			var shadowMapAtlas = lightData.getShadowAtlas(light.getType());
 			for(projector in 0...light.getProjectorCount()) {
 				lightData.setProjector(i, projector);
 				var r = light.shadowAtlasRect;
 				__shadowMapRegion.setTo(r.x, r.y, r.z, r.w);
-				shadowPass(light, camera, drawGroups, shadowMapAtlas);
+				shadowPass(light, camera, drawGroups, shadowMapAtlas, colored ? lightData.getTintStart(light.getType()) : 0);
 			}
 		}
 		clearShadowMap = prevClear;
+	}
+
+	function hasColoredShadows(camera:FoxCamera, drawGroups:Array<FoxDrawTree>):Bool {
+		for(g in groups) if(drawGroups[g] != null) for(data in drawGroups[g]) for(m in data.models)
+			if(m.castColoredShadows && m.castShadows && camera.modelLayers & m.layers != 0) return true;
+		return false;
 	}
 
 	/**
@@ -289,14 +306,14 @@ class FoxRenderPass {
 
 		@returns If there's anything
 	**/
-	function filter(data:FoxDrawTreeNode, isVisible:FoxModel->Bool):Bool {
+	function filter(data:FoxDrawTreeNode, isVisible:(FoxModel, FoxMesh)->Bool):Bool {
 		visibleNode.material = data.material;
 		visibleNode.meshes.clear();
 		visibleNode.models.clear();
 		var meshes = data.meshes.iterator();
 		for(model in data.models) {
 			var mesh = meshes.next();
-			if(!isVisible(model)) continue;
+			if(!isVisible(model, mesh)) continue;
 			visibleNode.meshes.add(mesh);
 			visibleNode.models.add(model);
 		}

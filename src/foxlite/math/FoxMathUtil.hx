@@ -445,6 +445,24 @@ class FoxMathUtil {
 	}
 
 	/**
+		Same as `eulerFromMatrix()` for `EulerOrder.ZXY`, the matrix can't have a scale
+	**/
+	public static function eulerZXYFromMatrix(m:Matrix3D, ?output:Vector3D):Vector3D {
+		var mt = m.rawData.__array;
+		var e = output ?? new Vector3D();
+		e.x = Math.asin(glslClamp(-mt[9], -1, 1));
+		if(Math.abs(mt[9]) < 0.9999999) {
+			e.y = Math.atan2(mt[8], mt[10]);
+			e.z = Math.atan2(mt[1], mt[5]);
+		}
+		else {
+			e.y = Math.atan2(-mt[2], mt[0]);
+			e.z = 0;
+		}
+		return e;
+	}
+
+	/**
 		Converts a quaternion rotation to euler angles. This operation is not safely reversible.
 
 		__Note:__ This expects the quaternion vector to be normalized.

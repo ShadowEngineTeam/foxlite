@@ -4,7 +4,7 @@ abstract FoxInstanceUpdateMode(Int) from Int to Int {
 	public inline static final ONE_BY_ONE = 0;
 	public inline static final CHUNK = 1;
 	/**
-		Same as chunks but there can be more than one, not implemented yet
+		Same as chunks but there can be more than one, for updates that are far from each other
 	**/
 	public inline static final CLUSTERS = 2;
 	public inline static final ALL = 3;

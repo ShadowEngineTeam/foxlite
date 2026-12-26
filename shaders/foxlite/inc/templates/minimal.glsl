@@ -64,7 +64,11 @@ void mainFrag_minimal() {
 	albedo = vec4(surface.color.rgb + surface.emission, surface.color.a);
 	#endif
 
+	#ifdef SHADOW_PASS
+	gl_FragData[0] = shadowColor(albedo);
+	#else
 	gl_FragData[0] = albedo;
+	#endif
 }
 #define mainFrag mainFrag_minimal
 #endif

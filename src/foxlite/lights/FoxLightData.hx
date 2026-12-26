@@ -17,6 +17,7 @@ import foxlite.lights.uniform.UniformAreaLight;
 import foxlite.polyfill.VectorFactory;
 import foxlite.renderer.FoxRenderer;
 import foxlite.texture.FoxFramebuffer;
+import foxlite.texture.FoxTexture;
 import foxlite.texture.FoxTextureFilter;
 import haxe.ds.BalancedTree;
 import openfl.Vector;
@@ -70,6 +71,12 @@ class FoxLightData {
 	public var directionalShadowAtlas = FoxFramebuffer.createShadowMap(2, 2);
 	public var spotShadowAtlas = FoxFramebuffer.createShadowMap(2, 2);
 	public var pointShadowAtlas = FoxFramebuffer.createShadowMap(2, 2); // For area lights too, 6 regions each
+
+	/**
+		If there's something with `castColoredShadows` in the shadow maps
+	**/
+	public var coloredShadows(default, null):Bool = false;
+	static inline final COLOR_FORMAT:String = "RGBA16F";
 
 	/**
 		The max width of the whole `shadowMapAtlas`. The shadowmap will expand to this size.
@@ -426,6 +433,11 @@ class FoxLightData {
 			// Spot lights
 			shader.setSampler2D('shadowtex2', spotShadowAtlas.depthBuffer);
 			shader.setFloatArray('shadowtex2size', [1 / spotShadowAtlas.width, 1 / spotShadowAtlas.height]);
+
+			shader.setSampler2D('shadowtint0', directionalShadowAtlas.colorBuffers[0]);
+			shader.setSampler2D('shadowtint1', pointShadowAtlas.colorBuffers[0]);
+			shader.setSampler2D('shadowtint2', spotShadowAtlas.colorBuffers[0]);
+			shader.setFloat('shadowTinted', coloredShadows ? directionalTintStart : 0);
 		}
 		else { // Cleanup
 			var i = shader.textureInput;
@@ -433,13 +445,48 @@ class FoxLightData {
 			i.remove('shadowtex0');
 			i.remove('shadowtex1');
 			i.remove('shadowtex2');
+			i.remove('shadowtint0');
+			i.remove('shadowtint1');
+			i.remove('shadowtint2');
 		}
 	}
 
 	public function clearShadowMaps() {
+		coloredShadows = false;
 		for(type => used in usedTiles) if(used > 0) {
 			FoxRenderer.setTarget(getShadowAtlas(type));
-			FoxRenderer.clear();
+			FoxRenderer.clear(1, 1, 1, 0);
+		}
+	}
+
+	/**
+		The depth of a shadow map that is 0 in its alpha, where how close to the light the colored shadows are is kept.
+
+		Half floats are only precise near 0. That's where perspectives have most of what they see, but directional lights
+		have it in the middle.
+	**/
+	public function getTintStart(type:FoxLightType):Float {
+		return type == FoxLightType.DIRECTIONAL ? directionalTintStart : 1;
+	}
+	var directionalTintStart:Float = 1;
+
+	/**
+		Makes the shadow maps in use hold colors too, until they're cleared
+	**/
+	public function enableColoredShadows() {
+		coloredShadows = true;
+		directionalTintStart = 0.5;
+		for(light in directionalLights) if(light.shadow)
+			directionalTintStart = Math.max(directionalTintStart, 0.5 + light.shadowDistance / @:privateAccess light.__depth);
+		for(type => used in usedTiles) if(used > 0) {
+			var atlas = getShadowAtlas(type);
+			if(@:privateAccess atlas.colorBuffers[0].__format == COLOR_FORMAT) continue;
+			atlas.colorBuffers[0].destroy();
+			var color = FoxTexture.create(atlas.width, atlas.height, COLOR_FORMAT, "float");
+			color.filter = FoxTextureFilter.LINEAR;
+			atlas.setColorTexture(0, color);
+			FoxRenderer.setTarget(atlas);
+			FoxRenderer.clear(1, 1, 1, 0, 1, 0, 1);
 		}
 	}
 

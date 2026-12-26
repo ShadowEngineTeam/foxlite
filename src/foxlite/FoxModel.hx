@@ -13,6 +13,7 @@ import foxlite.skin.FoxSkinData;
 import openfl.display3D.Context3D;
 import openfl.geom.Matrix3D;
 import foxlite.culling.BoundingBox;
+import foxlite.culling.FrustumPlanes;
 
 class FoxModel extends FoxObject implements IFoxCullable {
 
@@ -46,6 +47,14 @@ class FoxModel extends FoxObject implements IFoxCullable {
 		To disable these calculations, set `frustumCulling` to disabled
 	**/
 	public var culled:Bool = false;
+
+	/**
+		If enabled, each mesh is also tested on its own, which helps when they're far away from each other (i.e: big maps
+		as a single model).
+
+		It has no effect in instanced, skinned or billboard models.
+	**/
+	public var perMeshCulling:Bool = false;
 	////
 
 	/**
@@ -194,9 +203,9 @@ class FoxModel extends FoxObject implements IFoxCullable {
 		If true, this model will cast colored shadows, useful
 		for tinted transluscent objects (stained glass, liquids, fabric).
 
-		Requires `castShadows` to be true.
+		The less transparent the material is, the more it colors the light.
 
-		__Note:__ This is not implemented yet.
+		Requires `castShadows` to be true, and a material that uses foxlite's shaders.
 	**/
 	public var castColoredShadows:Bool = false;
 
@@ -399,7 +408,8 @@ class FoxModel extends FoxObject implements IFoxCullable {
 			for(bone in skin.bones) tmpBox.expand(cacheBounds.getTransformed(bone.skinTransform, __boneBounds));
 			tmpBox.getTransformed(transform, tmpBox);
 		}
-		if(isBillboard()) {
+		__isBillboard = isBillboard();
+		if(__isBillboard) {
 			// It turns around its center
 			final size = tmpBox.extents.length + tmpBox.center.subtract(transform.position).length;
 			tmpBox.extents.setTo(size, size, size);
@@ -408,6 +418,18 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	}
 
 	static final __boneBounds:BoundingBox = new BoundingBox();
+	var __isBillboard:Bool = false;
+
+	/**
+		If a mesh of this model can be seen, it's always `true` without `perMeshCulling`
+	**/
+	public function isMeshVisible(mesh:FoxMesh, planes:FrustumPlanes, viewMatrix:Matrix3D):Bool {
+		if(!perMeshCulling || !frustumCulling || mesh.bounds == null || __isBillboard || isInstanced()
+			|| (skin != null && skin.bones.length > 0)) return true;
+		var box = mesh.bounds.getTransformed(transform, BoundingBox.__tempBounds);
+		if(cullMargin != 1) box.extents.scaleBy(cullMargin);
+		return planes.overlapsBox(box.getTransformed(viewMatrix, BoundingBox.__tempBounds2));
+	}
 
 	function isBillboard():Bool {
 		for(i => mesh in meshes)

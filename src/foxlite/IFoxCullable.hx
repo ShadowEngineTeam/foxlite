@@ -31,8 +31,6 @@ interface IFoxCullable {
 		If set, frustum culling will be tested for each mesh individually instead of the expanded
 		bounding box, this can be more computationally expensive but it can help when you have many
 		meshes inside a model that are far away from each other (i.e: big maps as a single OBJ model)
-
-		__Note:__ This is currently not implemented
 	**/
-	//public var perMeshCulling:Bool = false;
+	public var perMeshCulling:Bool;
 }

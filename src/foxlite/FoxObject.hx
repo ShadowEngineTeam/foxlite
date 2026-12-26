@@ -59,10 +59,22 @@ class FoxObject extends FoxBasic {
 	**/
 	public var transform:Matrix3D = new Matrix3D();
 
-	// TODO? add a setter and update position/rotation/scale in global space
-	public var globalPosition(get, null):Vector3D = new Vector3D(); 
-	public var globalRotation(get, null):Vector3D = new Vector3D(); 
-	public var globalScale(get, null):Vector3D = new Vector3D(); 
+	/**
+		Where this object is in the world. Setting it changes `position`, so it ends up there whatever the parent does.
+
+		Changing `x`, `y` or `z` of what it returns has no effect, set the whole vector instead.
+	**/
+	@:isVar public var globalPosition(get, set):Vector3D = new Vector3D();
+
+	/**
+		Same as `globalPosition` for `rotation`, in the order of `EulerOrder.ZYX`
+	**/
+	@:isVar public var globalRotation(get, set):Vector3D = new Vector3D();
+
+	/**
+		Same as `globalPosition` for `scale`. It isn't exact if the parent is stretched and this object is rotated
+	**/
+	@:isVar public var globalScale(get, set):Vector3D = new Vector3D();
 
 	public function new(x:Float=0, y:Float=0, z:Float=0) {
 		super();
@@ -142,6 +154,10 @@ class FoxObject extends FoxBasic {
 	public override function update(dt) {
 		super.update(dt);
 		// Calculations must happen for parent every time
+		updateTransform();
+	}
+
+	function updateTransform() {
 		FoxMathUtil.transformMatrix(transform, position, rotation, scale, rotationOrder);
 		if(pivot != null) {
 			transform.prependTranslation(-pivot.x, -pivot.y, -pivot.z);
@@ -169,6 +185,61 @@ class FoxObject extends FoxBasic {
 		var a = transform.rawData.__array;
 		this.globalPosition.setTo(a[12], a[13], a[14]);
 		return this.globalPosition;
+	}
+
+	private function set_globalPosition(v:Vector3D):Vector3D {
+		var p = hasParent() ? __toParent().transformVector(v) : v;
+		position.setTo(p.x, p.y, p.z);
+		if(pivot != null) {
+			// The pivot stays in place, so what it moves the origin is taken away
+			var matrix = FoxMathUtil.transformMatrix(new Matrix3D(), FoxMathUtil.ZERO, rotation, scale, rotationOrder);
+			position.incrementBy(matrix.transformVector(pivot));
+			position.decrementBy(pivot);
+		}
+		updateTransform();
+		return v;
+	}
+
+	private function set_globalRotation(v:Vector3D):Vector3D {
+		var matrix = FoxMathUtil.transformMatrix(new Matrix3D(), FoxMathUtil.ZERO, v, FoxMathUtil.ONE);
+		if(hasParent()) {
+			// Without its scale, the inverse of a rotation is its transpose
+			var turn = parent.transform.clone();
+			var size = FoxMathUtil.scaleFromMatrix(turn);
+			var a = turn.rawData.__array;
+			for(i in 0...3) {
+				a[i] /= size.x;
+				a[i + 4] /= size.y;
+				a[i + 8] /= size.z;
+				a[i + 12] = 0;
+			}
+			turn.transpose();
+			matrix.append(turn);
+		}
+		if(rotationOrder == EulerOrder.ZXY) FoxMathUtil.eulerZXYFromMatrix(matrix, rotation);
+		else FoxMathUtil.eulerFromMatrix(matrix, rotation);
+		updateTransform();
+		return v;
+	}
+
+	private function set_globalScale(v:Vector3D):Vector3D {
+		scale.copyFrom(v);
+		if(hasParent()) {
+			var size = FoxMathUtil.scaleFromMatrix(parent.transform);
+			scale.setTo(v.x / size.x, v.y / size.y, v.z / size.z);
+		}
+		updateTransform();
+		return v;
+	}
+
+	inline function hasParent():Bool {
+		return parent != null && !parent.__destroyed;
+	}
+
+	function __toParent():Matrix3D {
+		var matrix = parent.transform.clone();
+		matrix.invert();
+		return matrix;
 	}
 
 	private function get_globalRotation() {

@@ -239,6 +239,7 @@ class FoxJSONLoader {
 				useMaxFrameTimes = true;
 			}
 			if(Std.isOfType(data.loop, Bool)) anim.loop = data.loop;
+			else if(data.loop == "pingpong") anim.loop = anim.pingPong = true;
 
 			for(trackName in Reflect.fields(data.tracks)) {
 				var tData:Dynamic = Reflect.field(data.tracks, trackName);

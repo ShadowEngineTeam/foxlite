@@ -59,6 +59,8 @@ class FoxInstancedModel extends FoxModel {
 		For example: If instance 2 and 5 needs updating, the sliced
 		portion of the data between those indices will be utilized (2, 3, 4, 5).
 		Use this mode with caution. Tip: Update instances without any gaps in-between for best performance.
+
+		If the updates are in groups that are far from each other, `CLUSTERS` uploads each group on its own.
 	**/
 	public var updateMode:FoxInstanceUpdateMode = FoxInstanceUpdateMode.ONE_BY_ONE;
 
@@ -109,8 +111,27 @@ class FoxInstancedModel extends FoxModel {
 					__instanceMaxChunk = -1;
 					__instanceMinChunk = 0xFEDE10B0;
 				}
+			case FoxInstanceUpdateMode.CLUSTERS:
+				if(!__instanceUpdates.isEmpty()) {
+					var updates = Lambda.array(__instanceUpdates);
+					__instanceUpdates.clear();
+					updates.sort((a, b) -> a - b);
+
+					var first = updates[0], last = first;
+					for(u in updates) {
+						if(u - last > CLUSTER_GAP) {
+							instanceData.flushRegion(first, last + 1);
+							first = u;
+						}
+						last = u;
+					}
+					instanceData.flushRegion(first, last + 1);
+				}
 		}
 	}
+
+	// Uploading a few more instances is faster than another upload
+	static inline final CLUSTER_GAP:Int = 16;
 
 	/**
 		This function changes an instance position, rotation and scale from a matrix.
@@ -170,13 +191,13 @@ class FoxInstancedModel extends FoxModel {
 	public function pushUpdate(instance:Int) {
 		switch(updateMode) {
 			case FoxInstanceUpdateMode.ALL: __instanceBufferDirty = true;
-			case FoxInstanceUpdateMode.ONE_BY_ONE: {
+			case FoxInstanceUpdateMode.ONE_BY_ONE, FoxInstanceUpdateMode.CLUSTERS: {
 				__instanceUpdates.add(instance);
 				FoxRenderer.allocationsThisFrame += 1;
 			};
 			case FoxInstanceUpdateMode.CHUNK: {
 				// Naive chunk implementation, chunk can grow as big as the whole buffer
-				// Implement CLUSTERS to optimize this.
+				// CLUSTERS doesn't have this problem
 				__instanceMinChunk = Std.int(Math.min(__instanceMinChunk, instance));
 				__instanceMaxChunk = Std.int(Math.max(__instanceMaxChunk, instance+1));
 				__instanceBufferDirty = true;

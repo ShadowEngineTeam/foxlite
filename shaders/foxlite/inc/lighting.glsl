@@ -74,6 +74,12 @@ uniform ivec4 lightCount; 									//   +1 = 133 vec4s for lights
 #include "foxlite/inc/shadow.glsl"
 #endif
 
+#if defined(SHADOW_GLSL) && defined(FRAGMENT)
+#define SHADOW_TINT shadowTint
+#else
+#define SHADOW_TINT 1.0
+#endif
+
 uniform vec3 ambientLight;
 
 // For the function that changes each light in simple shaders, check FoxShader.fromCode()
@@ -216,11 +222,12 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = directionalLight(L.direction.xyz, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
+		shadowTint = vec3(1.0);
 		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowDirectional(viewPosition, -L.direction.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		ADD_LIGHT(L.color.rgb, shadow, levels);
+		ADD_LIGHT(L.color.rgb * SHADOW_TINT, shadow, levels);
 	}
 	#endif
 
@@ -231,11 +238,12 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = pointLight(L.position.xyz, L.color.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
+		shadowTint = vec3(1.0);
 		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowPoint(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		ADD_LIGHT(L.color.rgb, shadow, levels);
+		ADD_LIGHT(L.color.rgb * SHADOW_TINT, shadow, levels);
 	}
 	#endif
 
@@ -246,11 +254,12 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = spotLight(L.position.xyz, L.direction.xyz, L.color.w, L.direction.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
+		shadowTint = vec3(1.0);
 		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowSpot(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		ADD_LIGHT(L.color.rgb, shadow, levels);
+		ADD_LIGHT(L.color.rgb * SHADOW_TINT, shadow, levels);
 	}
 	#endif
 
@@ -261,11 +270,12 @@ vec3 light(vec3 unlit, vec3 normal, vec3 viewPosition, vec3 lightSpecular, float
 		vec2 levels = areaLight(L.position.xyz, L.direction.xyz, L.sdfData, L.color.w, L.position.w, viewPosition, normal, shininess);
 		#if defined(SHADOW_GLSL) && defined(FRAGMENT)
 		float shadow = 1.0;
+		shadowTint = vec3(1.0);
 		if(HAS_SHADOW(L.shadowData, levels)) shadow = shadowPoint(viewPosition, L.position.xyz, L.shadowData);
 		#else
 		const float shadow = 1.0;
 		#endif
-		ADD_LIGHT(L.color.rgb, shadow, levels);
+		ADD_LIGHT(L.color.rgb * SHADOW_TINT, shadow, levels);
 	}
 	#endif
 

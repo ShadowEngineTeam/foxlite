@@ -29,9 +29,8 @@ interface IFoxTransformable {
 
 	// Internal transforms
 	public var transform:Matrix3D;
-	// TODO? add a setter and update position/rotation/scale in global space
-	public var globalPosition(get, null):Vector3D;
-	public var globalRotation(get, null):Vector3D;
-	public var globalScale(get, null):Vector3D;
+	public var globalPosition(get, set):Vector3D;
+	public var globalRotation(get, set):Vector3D;
+	public var globalScale(get, set):Vector3D;
 }
 */

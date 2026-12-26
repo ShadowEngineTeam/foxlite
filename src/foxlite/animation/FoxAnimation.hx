@@ -54,6 +54,11 @@ class FoxAnimation {
 
 	public var duration(default, set):Float = 0;
 	public var loop:Bool = false;
+
+	/**
+		If it loops, whether it's played backwards every other time instead of starting again
+	**/
+	public var pingPong:Bool = false;
 	public var name(default, null):String;
 	public var assetsKey:String;
 
