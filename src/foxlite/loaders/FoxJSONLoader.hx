@@ -102,8 +102,9 @@ class FoxJSONLoader {
 			material.name = matName;
 			material.assetsKey = name;
 			if(Std.isOfType(mat.blendMode, String)) material.blendMode = FoxBlendMode.fromString(mat.blendMode);
-			if(Std.isOfType(mat.alphaScissor, Bool)) material.alphaScissor = mat.alphaScissor;
+			if(Std.isOfType(mat.alphaScissor, Int) || Std.isOfType(mat.alphaScissor, Float)) material.alphaScissor = mat.alphaScissor;
 			if(Std.isOfType(mat.depthWrite, Bool)) material.depthWrite = mat.depthWrite;
+			if(Std.isOfType(mat.colorWrite, Bool)) material.colorWrite = mat.colorWrite;
 			if(Std.isOfType(mat.renderPriority, Int)) material.renderPriority = mat.renderPriority;
 			if(mat.wireframe == true) material.renderMode = 0x0001; // FoxRenderer.LINES
 			if(Std.isOfType(mat.lineWidth, Int) || Std.isOfType(mat.lineWidth, Float)) material.lineWidth = mat.lineWidth;
@@ -154,13 +155,15 @@ class FoxJSONLoader {
 			// Environment
 			if(mat.environment != null) {
 				var env = new FoxEnvironment();
-				if(Std.isOfType(mat.fogColor, String)) env.fogColor = FlxColor.fromString(mat.fogColor);
-				if(Std.isOfType(mat.fogStart, Float) || Std.isOfType(mat.fogStart, Int)) env.fogStart = mat.fogStart;
-				if(Std.isOfType(mat.fogEnd, Float) || Std.isOfType(mat.fogEnd, Int)) env.fogEnd = mat.fogEnd;
-				if(Std.isOfType(mat.ambientLight, String)) env.ambientLight = FlxColor.fromString(mat.ambientLight);
-				if(Std.isOfType(mat.skyOffset, Array)) env.skyOffset.setTo(mat.skyOffset[0], mat.skyOffset[1]);
-				if(mat.skyTexture != null) {
-					env.skyTexture = __parseTexture(mat.skyTexture);
+				var data:Dynamic = mat.environment;
+				material.environment = env;
+				if(Std.isOfType(data.fogColor, String)) env.fogColor = FlxColor.fromString(data.fogColor);
+				if(Std.isOfType(data.fogStart, Float) || Std.isOfType(data.fogStart, Int)) env.fogStart = data.fogStart;
+				if(Std.isOfType(data.fogEnd, Float) || Std.isOfType(data.fogEnd, Int)) env.fogEnd = data.fogEnd;
+				if(Std.isOfType(data.ambientLight, String)) env.ambientLight = FlxColor.fromString(data.ambientLight);
+				if(Std.isOfType(data.skyOffset, Array)) env.skyOffset.setTo(data.skyOffset[0], data.skyOffset[1]);
+				if(data.skyTexture != null) {
+					env.skyTexture = __parseTexture(data.skyTexture);
 				}
 			}
 
@@ -176,7 +179,7 @@ class FoxJSONLoader {
 	@:noCompletion public static function __parseTexture(tex:Dynamic):FoxTexture {
 		// TODO: add more formats maybe?
 		var mipFilter = Std.isOfType(tex.mipFilter, String) ? FoxMipFilter.fromString(tex.mipFilter) : FoxMipFilter.MIPNONE;
-		return FoxTexture.fromImage(FoxLoaderUtil.imagePath(tex.name), mipFilter != FoxMipFilter.MIPNONE, null, {
+		return FoxTexture.fromImage(tex.name, mipFilter != FoxMipFilter.MIPNONE, null, {
 			wrapMode: Std.isOfType(tex.wrapMode, String) ? FoxWrapMode.fromString(tex.wrapMode) : FoxWrapMode.CLAMP,
 			mipFilter: mipFilter,
 			filter: Std.isOfType(tex.filter, String) ? FoxTextureFilter.fromString(tex.filter) : FoxTextureFilter.LINEAR

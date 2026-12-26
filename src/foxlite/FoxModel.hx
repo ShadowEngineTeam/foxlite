@@ -260,7 +260,7 @@ class FoxModel extends FoxObject implements IFoxCullable {
 	public inline function addMesh(mesh:FoxMesh) {
 		if(mesh != null) {
 			meshes.push(mesh);
-			cacheBounds.expand(mesh.bounds);
+			if(mesh.bounds != null) cacheBounds.expand(mesh.bounds);
 			FoxRenderer.mustRebuildDrawGroups = true;
 		}
 	}

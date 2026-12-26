@@ -193,10 +193,12 @@ class FoxFlxSprite extends FoxModel {
 	public override function update(dt) {
 		super.update(dt);
 		
-		if(sprite.frame == null && __prevFrame != null) {
+		if(sprite.frame == null) {
 			// Just a plain ol bitmap
-			__prevFrame = null;
-			calculateMesh();
+			if(__prevFrame != null) {
+				__prevFrame = null;
+				calculateMesh();
+			}
 		}
 		else { // UV Animated sprite
 			var r = sprite.frame.frame;
