@@ -22,6 +22,8 @@
 
 #define transformInstance(M, T) (M = M * T)
 #define transformSkinned(M, S) (M = M * S)
+// Column sum in place of mat * vec, which breaks on AMD
+#define multiplyTransform(M, P) (M[0] * P.x + M[1] * P.y + M[2] * P.z + M[3] * P.w)
 
 #if defined(BILLBOARD)
 mat4 transformBillboard(inout mat4 M, in mat4 viewMatrix) {
@@ -104,7 +106,7 @@ void mainVert_basic(void)
 	foxlite_Colorv = foxVertex.color;
 	#endif
 
-	viewPosition = fmodelView * localPosition;
+	viewPosition = multiplyTransform(fmodelView, localPosition);
 
 	modelViewNormal = normalize(basis(invfmodelView) * localNormal);
 
@@ -155,7 +157,7 @@ void mainVert_basic(void)
 	#endif
 	#endif
 
-	gl_Position = projection * viewPosition;
+	gl_Position = multiplyTransform(projection, viewPosition);
 
 	/////////////////////////////// Motion vectors ///////////////////////////////
 
