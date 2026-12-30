@@ -127,7 +127,15 @@ class FoxRenderer {
 		We can afford doing this per frame because the builder isn't that expensive, however
 		it's better to keep it as static as possible in HScript for best performance.
 	**/
-	public static var mustRebuildDrawGroups:Bool = true;
+	public static var mustRebuildDrawGroups(default, set):Bool = true;
+
+	// Each scene compares it with its own, as the first one that draws clears the flag
+	public static var __drawGroupsVersion:Int = 0;
+
+	static function set_mustRebuildDrawGroups(v:Bool):Bool {
+		if(v) __drawGroupsVersion++;
+		return mustRebuildDrawGroups = v;
+	}
 
 	/**
 		If enabled, motion vectors will be calculated for 3D objects.

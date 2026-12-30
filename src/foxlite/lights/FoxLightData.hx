@@ -504,9 +504,9 @@ class FoxLightData {
 		spotLightBuffer.resize(0);
 		areaLightBuffer.resize(0);
 		shadowCasterData.destroy();
-		directionalShadowAtlas.destroy();
-		pointShadowAtlas.destroy();
-		spotShadowAtlas.destroy();
+		directionalShadowAtlas.destroy(true);
+		pointShadowAtlas.destroy(true);
+		spotShadowAtlas.destroy(true);
 		lightCount = null;
 	}
 }

@@ -92,6 +92,7 @@ class FoxScene extends FoxExtendableSprite {
 	* For example rendering a single mesh to a noise texture and then using that texture in the next group.
 	*/
 	public var drawGroups:Array<FoxDrawTree> = [new BalancedTree()];
+	var __drawGroupsVersion:Int = -1;
 
 	public var __width:Float = 0;
 	public var __height:Float = 0;
@@ -181,7 +182,7 @@ class FoxScene extends FoxExtendableSprite {
 			foxGroup.draw(cam);
 
 			// Prepare draw groups, now moved here if any model dynamically changed its visibility
-			if(FoxRenderer.mustRebuildDrawGroups) buildDrawGroups();
+			if(__drawGroupsVersion != FoxRenderer.__drawGroupsVersion) buildDrawGroups();
 
 			cam.lightData?.prepareLights(cam);
 			cam.render(drawGroups);
@@ -209,6 +210,7 @@ class FoxScene extends FoxExtendableSprite {
 	public function buildDrawGroups():Array<FoxDrawTree> {
 		for(g in drawGroups) g.clear(); 
 		foxGroup.pushDrawData(this);
+		__drawGroupsVersion = FoxRenderer.__drawGroupsVersion;
 		return drawGroups;
 	}
 
