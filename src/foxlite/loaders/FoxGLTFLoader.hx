@@ -390,6 +390,8 @@ class FoxGLTFLoader {
 	}
 
 	@:noCompletion public static function _processData(name:String, gltfJson:Dynamic, buffers:Array<ByteArray>, ?extraShaderFlags:Array<String>, ?customShaderPath:String):GLTFData {
+		final cacheKey:String = name + '-' + customShaderPath + '-' + extraShaderFlags?.join(";");
+
 		var directory = Path.directory(name) + '/';
 		if(extraShaderFlags == null) extraShaderFlags = [];
 		prepare(gltfJson);
@@ -398,8 +400,8 @@ class FoxGLTFLoader {
 		var accessors:Array<Dynamic> = gltfJson.accessors;
 		var bufferViews:Array<Dynamic> = gltfJson.bufferViews;
 
-		var meshes:Array<FoxMesh> = FoxCache.meshes().get(name) ?? [];
-		var materials:Map<String, FoxMaterial> = FoxCache.materialLibs().get(name);
+		var meshes:Array<FoxMesh> = FoxCache.meshes().get(cacheKey) ?? [];
+		var materials:Map<String, FoxMaterial> = FoxCache.materialLibs().get(cacheKey);
 		var textures:Array<FoxTexture> = [];
 		var materialArray:Array<FoxMaterial> = [];
 
@@ -564,7 +566,7 @@ class FoxGLTFLoader {
 				materials.set(mat.name, material);
 				materialArray.push(material);
 			}
-			FoxCache.materialLibs().set(name, materials);
+			FoxCache.materialLibs().set(cacheKey, materials);
 		}
 		else if(materials != null) for(mat in (gltfJson.materials:Array<Dynamic>)) materialArray.push(materials.get(mat.name));
 
@@ -685,13 +687,13 @@ class FoxGLTFLoader {
 					meshes.push(mesh);
 				}
 			}
-			FoxCache.meshes().set(name, meshes);
+			FoxCache.meshes().set(cacheKey, meshes);
 		}
 		
 		var nodes:Array<Dynamic> = gltfJson.nodes;
 		var parent = getParents(gltfJson);
 
-		var skins:Array<FoxSkinData> = FoxCache.skins().get(name) ?? [];
+		var skins:Array<FoxSkinData> = FoxCache.skins().get(cacheKey) ?? [];
 		// Skinning
 		if(gltfJson.skins != null && skins.length == 0) {
 			// Temporary vectors for Quaternion -> Euler conversion
@@ -736,10 +738,10 @@ class FoxGLTFLoader {
 				for(idx => joint in gltfJoints) skinData.reparentBone(idx, parent[joint] == null ? -1 : gltfJoints.indexOf(parent[joint]));
 				skins.push(skinData);
 			}
-			FoxCache.skins().set(name, skins);
+			FoxCache.skins().set(cacheKey, skins);
 		}
 
-		var animations:StringMap<FoxAnimation> = FoxCache.animationLibs().get(name);
+		var animations:StringMap<FoxAnimation> = FoxCache.animationLibs().get(cacheKey);
 
 		if(gltfJson.animations != null && animations == null) {
 			animations = new StringMap();
@@ -834,7 +836,7 @@ class FoxGLTFLoader {
 
 				animations.set(anim.name, animation);
 			}
-			FoxCache.animationLibs().set(name, animations);
+			FoxCache.animationLibs().set(cacheKey, animations);
 		}
 
 		var data:GLTFData = {
